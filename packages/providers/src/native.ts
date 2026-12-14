@@ -17,6 +17,11 @@ export interface NativeRequest {
   readonly path: string;
   readonly query?: Readonly<Record<string, string>>;
   readonly body?: unknown;
+  /**
+   * The body's media type, for an endpoint that refuses plain JSON. Defaults to what the provider
+   * expects for the request ({@link NativeHttp.contentType}), else `application/json`.
+   */
+  readonly contentType?: string;
 }
 
 export interface NativeResponse {
@@ -31,6 +36,24 @@ export interface NativeResponse {
 export interface NativeHttp {
   baseUrl(env: Env): string;
   authHeader(env: Env): string;
+  /** The media type this provider requires for a request's body, when it is not plain JSON. */
+  contentType?(req: NativeRequest): string | undefined;
+}
+
+const JSON_CONTENT_TYPE = 'application/json';
+const JSON_PATCH_CONTENT_TYPE = 'application/json-patch+json';
+const PATCH = 'PATCH';
+
+/**
+ * Azure DevOps takes a work-item PATCH only as a JSON Patch document, and refuses one labelled plain
+ * JSON with VssRequestContentTypeNotSupportedException. A JSON Patch document is always an array,
+ * and Azure's other PATCH endpoints (pull requests, refs) take objects, so the body's shape is what
+ * tells the two apart.
+ */
+export function azureContentType(req: NativeRequest): string | undefined {
+  return req.method.toUpperCase() === PATCH && Array.isArray(req.body)
+    ? JSON_PATCH_CONTENT_TYPE
+    : undefined;
 }
 
 /** Azure DevOps PATs authenticate as HTTP Basic with an empty username. */
@@ -60,7 +83,7 @@ export function nativeRequestPlan(
   const headers: Record<string, string> = { authorization: http.authHeader(env) };
   let body: string | undefined;
   if (req.body !== undefined) {
-    headers['content-type'] = 'application/json';
+    headers['content-type'] = req.contentType ?? http.contentType?.(req) ?? JSON_CONTENT_TYPE;
     body = JSON.stringify(req.body);
   }
   return {

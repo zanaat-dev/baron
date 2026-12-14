@@ -107,6 +107,9 @@ Or drive it from an agent — install the Claude Code plugin (MCP server + workf
 /plugin install baron@baron
 ```
 
+Installed it before v0.44.0, when the packages were `@lonca/baron-*`? That install still launches
+the old, frozen package: see [Upgrading from `@lonca/baron-*`](./docs/mcp.md#upgrading-from-loncabaron-).
+
 See [Getting started](./docs/getting-started.md) for the full walkthrough. Contributing to Baron
 itself? Run from source with `pnpm baron …` — see [CONTRIBUTING](./CONTRIBUTING.md).
 

@@ -18,6 +18,12 @@ tools. The Claude Code plugin is a thin wrapper that registers it.
 Credentials come from the environment (see [Configuration](./configuration.md)), never from the
 policy.
 
+A port whose credentials are incomplete is still built, so the server starts; every call on it is
+refused with `CREDENTIALS_MISSING`, naming each missing key and the credentials file it looked in
+(`structuredContent.details.missing` lists them). While a key is missing, each call reads
+`.baron/credentials` again. Filling in the file, for example in a fresh git worktree that has none
+because the file is gitignored, takes effect on the next call without a restart.
+
 ## Tools
 
 | Tool | Port | Ops |
@@ -205,3 +211,18 @@ Its `.claude-plugin/plugin.json` launches the server via `npx -y @zanaat/baron-m
 (the explicit `@latest` keeps `npx` from reusing a stale cached install); to run a local build
 instead, point the `mcpServers.baron` command at it. See
 [plugins/claude-code/README.md](../plugins/claude-code/README.md).
+
+### Upgrading from `@lonca/baron-*`
+
+Up to v0.43.0 the packages were published as `@lonca/baron-*`; from v0.44.0 they are
+`@zanaat/baron-*`. The old packages are deprecated and get no further releases, so `@latest` on the
+old name stays on v0.43.0 for good. A plugin installed before the move still launches the old
+package. Update it in the scope where you installed it, then restart Claude Code:
+
+```bash
+claude plugin update baron@baron --scope project   # or --scope user
+```
+
+If you registered the server by hand (`.mcp.json` or `claude mcp add`), replace
+`@lonca/baron-mcp-server` with `@zanaat/baron-mcp-server@latest`. The CLI moves the same way:
+`npx @zanaat/baron-cli`. Nothing in `.baron/` changes.

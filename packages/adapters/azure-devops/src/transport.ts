@@ -86,6 +86,13 @@ type ColumnHome =
       readonly column: string;
     }
   | { readonly kind: typeof COLUMN_HOME.NONE; readonly reason: string };
+/**
+ * Azure answered a work-item call with nothing. The SDK resolves a 404 — and a success whose body is
+ * not JSON, such as the HTML page a malformed URL gets — to `null` instead of rejecting, so without
+ * this check the caller reads a property off null and sees a TypeError.
+ */
+export const AZURE_DEVOPS_NOT_FOUND = 'AZURE_DEVOPS_NOT_FOUND';
+
 /** The comments API serves at most 200 a page; a longer thread is followed by continuation token. */
 const COMMENTS_PAGE = 200;
 /** getWorkItems is server-capped at 200 ids; query results are fetched in batches of this size. */
@@ -229,8 +236,31 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
     };
   };
 
+  const found = <T>(value: T | null | undefined, what: string, id?: string | number): T => {
+    if (value != null) return value;
+    const subject = id !== undefined ? `${what} of work item ${id}` : what;
+    throw new BaronError(
+      `Azure DevOps returned nothing for ${subject} in project '${project}' (HTTP 404, or a ` +
+        'response that was not JSON): check the work item id, and that the project is the one ' +
+        'it belongs to.',
+      AZURE_DEVOPS_NOT_FOUND,
+      { ...(id !== undefined ? { id: String(id) } : {}), project },
+    );
+  };
+
   const fetch = async (witApi: WitApi, id: number): Promise<WorkItem> =>
-    witApi.getWorkItem(id, undefined, undefined, WorkItemExpand.All, project);
+    found(
+      await witApi.getWorkItem(id, undefined, undefined, WorkItemExpand.All, project),
+      'the read',
+      id,
+    );
+
+  const patchItem = async (
+    witApi: WitApi,
+    ops: JsonPatchOperation[],
+    id: string | number,
+  ): Promise<WorkItem> =>
+    found(await witApi.updateWorkItem(null, ops, Number(id)), 'the update', id);
 
   const sameIterationPath = (a: string, b: string): boolean =>
     a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();
@@ -400,7 +430,7 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
         });
       }
       const created = await witApi.createWorkItem(null, ops, project, input.nativeType);
-      return toNative(created);
+      return toNative(found(created, `the new ${input.nativeType}`));
     },
 
     async getIssue(id: string): Promise<NativeIssue> {
@@ -440,7 +470,7 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
         return toNative(await fetch(witApi, numId), state);
       }
       // State + Kanban column go in ONE patch (atomic transition, per ARCHITECTURE decision #6).
-      let updated = ops.length > 0 ? await witApi.updateWorkItem(null, ops, numId) : undefined;
+      let updated = ops.length > 0 ? await patchItem(witApi, ops, numId) : undefined;
       if (taskboard !== undefined) {
         // A Taskboard column is not a field, so it cannot ride the same patch. State goes first: the
         // column's mapping was checked to agree with it, so this write moves only the column.
@@ -466,10 +496,10 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
       const current = await fetch(witApi, Number(id));
       const tags = parseTags(current.fields?.[FIELD.TAGS]);
       if (tags.includes(label)) return;
-      await witApi.updateWorkItem(
-        null,
+      await patchItem(
+        witApi,
         [{ op: Operation.Add, path: fieldPath(FIELD.TAGS), value: [...tags, label].join('; ') }],
-        Number(id),
+        id,
       );
     },
 
@@ -484,8 +514,8 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
       const current = await fetch(witApi, Number(id));
       const tags = parseTags(current.fields?.[FIELD.TAGS]);
       if (!tags.includes(label)) return;
-      await witApi.updateWorkItem(
-        null,
+      await patchItem(
+        witApi,
         [
           {
             op: Operation.Add,
@@ -493,13 +523,17 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
             value: tags.filter((tag) => tag !== label).join('; '),
           },
         ],
-        Number(id),
+        id,
       );
     },
 
     async addComment(id: string, body: string): Promise<NativeComment> {
       const witApi = await api();
-      const comment = await witApi.addComment({ text: body }, project, Number(id));
+      const comment = found(
+        await witApi.addComment({ text: body }, project, Number(id)),
+        'the new comment',
+        id,
+      );
       return {
         id: String(comment.id ?? ''),
         body: comment.text ?? body,
@@ -514,14 +548,18 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
       const comments: NativeComment[] = [];
       let continuationToken: string | undefined;
       do {
-        const page = await witApi.getComments(
-          project,
-          Number(id),
-          COMMENTS_PAGE,
-          continuationToken,
-          false,
-          undefined,
-          CommentSortOrder.Asc,
+        const page = found(
+          await witApi.getComments(
+            project,
+            Number(id),
+            COMMENTS_PAGE,
+            continuationToken,
+            false,
+            undefined,
+            CommentSortOrder.Asc,
+          ),
+          'the comments',
+          id,
         );
         for (const comment of page.comments ?? []) {
           comments.push({
@@ -548,8 +586,7 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
         const bodyField = update.typeRole === 'bug' ? FIELD.REPRO_STEPS : FIELD.DESCRIPTION;
         ops.push({ op: Operation.Add, path: fieldPath(bodyField), value: update.body });
       }
-      const updated = await witApi.updateWorkItem(null, ops, Number(id));
-      return toNative(updated);
+      return toNative(await patchItem(witApi, ops, id));
     },
 
     currentUser(): Promise<string> {
@@ -560,10 +597,10 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
       const witApi = await api();
       // '@me' resolves to the token owner; anything else is a literal email/uniqueName Azure resolves.
       const handle = assignee === ASSIGNEE_ME ? await resolveCurrentUser() : assignee;
-      const updated = await witApi.updateWorkItem(
-        null,
+      const updated = await patchItem(
+        witApi,
         [{ op: Operation.Add, path: fieldPath(FIELD.ASSIGNED_TO), value: handle }],
-        Number(id),
+        id,
       );
       return toNative(updated);
     },
@@ -594,18 +631,18 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
 
     async setIteration(id: string, iterationPath: string): Promise<NativeIssue> {
       const witApi = await api();
-      const updated = await witApi.updateWorkItem(
-        null,
+      const updated = await patchItem(
+        witApi,
         [{ op: Operation.Add, path: fieldPath(FIELD.ITERATION_PATH), value: iterationPath }],
-        Number(id),
+        id,
       );
       return toNative(updated);
     },
 
     async linkIssues(fromId: string, toId: string, nativeLinkType: string): Promise<void> {
       const witApi = await api();
-      await witApi.updateWorkItem(
-        null,
+      await patchItem(
+        witApi,
         [
           {
             op: Operation.Add,
@@ -613,7 +650,7 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
             value: { rel: nativeLinkType, url: `${orgUrl}/_apis/wit/workItems/${toId}` },
           },
         ],
-        Number(fromId),
+        fromId,
       );
     },
 

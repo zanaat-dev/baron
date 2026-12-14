@@ -94,11 +94,13 @@ import {
   parseGapPolicy,
   resolveIssuesConfig,
 } from '@zanaat/baron-core';
+import { credentialGated } from './credential-gate.js';
 import {
   type NativeHttp,
   type NativeRequest,
   type NativeResponse,
   azureBasicAuth,
+  azureContentType,
   jiraBasicAuth,
   runNativeRequest,
 } from './native.js';
@@ -106,6 +108,7 @@ import {
 export * from './paths.js';
 export * from './credentials.js';
 export * from './credentials-file.js';
+export * from './credential-gate.js';
 export * from './native.js';
 
 /** A read-only view of process environment (credentials live here, never in committed policy). */
@@ -123,6 +126,14 @@ export interface TransportHooks {
   readonly persistCredentials?:
     | ((patch: Readonly<Record<string, string>>) => void | Promise<void>)
     | undefined;
+  /**
+   * The credentials as they stand now, read again from wherever the installation keeps them. Asked
+   * only while a port is missing a key it needs, so a credentials file written after a long-lived
+   * process started (a fresh git worktree has none) is picked up without a restart.
+   */
+  readonly reloadCredentials?: (() => Env) | undefined;
+  /** Where those credentials live, named in the error that says one is missing. */
+  readonly credentialsLocation?: string | undefined;
 }
 
 /**
@@ -144,6 +155,9 @@ export interface ProviderDescriptor {
   readonly credentialsHelp?: readonly string[];
   // A provider implements SOME ports, not all (e.g. Slack is notify-only) — every port group is
   // optional, and the matching build*Port throws *_UNSUPPORTED when its group is absent.
+  // Each port's *CredentialEnvKeys are the keys it cannot work without: `init` asks for them, and
+  // every call on a port built while one is unset is refused with CREDENTIALS_MISSING. A key that is
+  // merely optional (a default channel, a base-branch override) does not belong in the list.
   // issues port
   readonly manifest?: CapabilityManifest;
   readonly credentialEnvKeys?: readonly string[];
@@ -374,6 +388,7 @@ const DESCRIPTORS: Record<string, ProviderDescriptor> = {
     nativeHttp: {
       baseUrl: (env) => `https://dev.azure.com/${env.AZURE_DEVOPS_ORG ?? ''}`,
       authHeader: (env) => azureBasicAuth(env.AZURE_DEVOPS_TOKEN ?? ''),
+      contentType: azureContentType,
     },
   },
   [GITHUB_PROVIDER]: {
@@ -471,7 +486,8 @@ const DESCRIPTORS: Record<string, ProviderDescriptor> = {
     displayName: 'Slack',
     // Slack is notify-only: no issues/scm/ci groups.
     notifyManifest: slackNotifyManifest,
-    notifyCredentialEnvKeys: ['SLACK_BOT_TOKEN', 'SLACK_CHANNEL'],
+    // SLACK_CHANNEL is only the default for a message that names no channel of its own.
+    notifyCredentialEnvKeys: ['SLACK_BOT_TOKEN'],
     createNotifyTransport(env) {
       return createSlackNotifyTransport({
         token: env.SLACK_BOT_TOKEN ?? '',
@@ -529,10 +545,17 @@ export function buildIssuesPort(
     ...config,
     linkMap: config.linkMap ?? descriptor.linkMap ?? {},
   };
+  const createTransport = descriptor.createTransport;
   return new BaseIssuesAdapter(
     descriptor.manifest,
     resolved,
-    descriptor.createTransport(env, hooks),
+    credentialGated(
+      { provider: config.provider, port: 'issues' },
+      descriptor.credentialEnvKeys ?? [],
+      env,
+      (current) => createTransport(current, hooks),
+      hooks,
+    ),
     logger,
   );
 }
@@ -547,6 +570,7 @@ export function buildScmPort(
   env: Env,
   gapPolicy?: GapPolicy,
   logger?: Logger,
+  hooks?: TransportHooks,
 ): ScmPort {
   const descriptor = getProviderDescriptor(provider);
   if (descriptor.scmManifest === undefined || descriptor.createScmTransport === undefined) {
@@ -554,7 +578,13 @@ export function buildScmPort(
   }
   return new BaseScmAdapter(
     descriptor.scmManifest,
-    descriptor.createScmTransport(env),
+    credentialGated(
+      { provider, port: 'scm' },
+      descriptor.scmCredentialEnvKeys ?? [],
+      env,
+      descriptor.createScmTransport,
+      hooks,
+    ),
     gapPolicy,
     logger,
   );
@@ -570,6 +600,7 @@ export function buildCiPort(
   env: Env,
   gapPolicy?: GapPolicy,
   logger?: Logger,
+  hooks?: TransportHooks,
 ): CiPort {
   const descriptor = getProviderDescriptor(provider);
   if (
@@ -582,7 +613,13 @@ export function buildCiPort(
   return new BaseCiAdapter(
     descriptor.ciManifest,
     descriptor.ciStatusMaps,
-    descriptor.createCiTransport(env),
+    credentialGated(
+      { provider, port: 'ci' },
+      descriptor.ciCredentialEnvKeys ?? [],
+      env,
+      descriptor.createCiTransport,
+      hooks,
+    ),
     gapPolicy,
     logger,
   );
@@ -597,6 +634,7 @@ export function buildNotifyPort(
   env: Env,
   gapPolicy?: GapPolicy,
   logger?: Logger,
+  hooks?: TransportHooks,
 ): NotifyPort {
   const descriptor = getProviderDescriptor(provider);
   if (descriptor.notifyManifest === undefined || descriptor.createNotifyTransport === undefined) {
@@ -604,7 +642,13 @@ export function buildNotifyPort(
   }
   return new BaseNotifyAdapter(
     descriptor.notifyManifest,
-    descriptor.createNotifyTransport(env),
+    credentialGated(
+      { provider, port: 'notify' },
+      descriptor.notifyCredentialEnvKeys ?? [],
+      env,
+      descriptor.createNotifyTransport,
+      hooks,
+    ),
     gapPolicy,
     logger,
   );
@@ -641,6 +685,7 @@ export function buildDeployPort(
   env: Env,
   gapPolicy?: GapPolicy,
   logger?: Logger,
+  hooks?: TransportHooks,
 ): DeployPort {
   const descriptor = getProviderDescriptor(provider);
   if (
@@ -655,7 +700,13 @@ export function buildDeployPort(
   return new BaseDeployAdapter(
     descriptor.deployManifest,
     descriptor.deployStatusMaps,
-    descriptor.createDeployTransport(env),
+    credentialGated(
+      { provider, port: 'deploy' },
+      descriptor.deployCredentialEnvKeys ?? [],
+      env,
+      descriptor.createDeployTransport,
+      hooks,
+    ),
     gapPolicy,
     logger,
   );
@@ -687,22 +738,22 @@ export function buildPorts(
   const scmProvider = policy.providers.scm;
   if (scmProvider !== undefined) {
     const gapPolicy = parseGapPolicy(policy.gapPolicy?.[scmProvider] ?? {});
-    ports.scm = buildScmPort(scmProvider, env, gapPolicy, logger);
+    ports.scm = buildScmPort(scmProvider, env, gapPolicy, logger, hooks);
   }
   const ciProvider = policy.providers.ci;
   if (ciProvider !== undefined) {
     const gapPolicy = parseGapPolicy(policy.gapPolicy?.[ciProvider] ?? {});
-    ports.ci = buildCiPort(ciProvider, env, gapPolicy, logger);
+    ports.ci = buildCiPort(ciProvider, env, gapPolicy, logger, hooks);
   }
   const notifyProvider = policy.providers.notify;
   if (notifyProvider !== undefined) {
     const gapPolicy = parseGapPolicy(policy.gapPolicy?.[notifyProvider] ?? {});
-    ports.notify = buildNotifyPort(notifyProvider, env, gapPolicy, logger);
+    ports.notify = buildNotifyPort(notifyProvider, env, gapPolicy, logger, hooks);
   }
   const deployProvider = policy.providers.deploy;
   if (deployProvider !== undefined) {
     const gapPolicy = parseGapPolicy(policy.gapPolicy?.[deployProvider] ?? {});
-    ports.deploy = buildDeployPort(deployProvider, env, gapPolicy, logger);
+    ports.deploy = buildDeployPort(deployProvider, env, gapPolicy, logger, hooks);
   }
   // 'docs' is a declared port (PORT_NAMES) but has no adapter yet (v2). Binding it must fail loudly,
   // not silently no-op — a bound port that does nothing is exactly the kind of silent gap #5 forbids.
