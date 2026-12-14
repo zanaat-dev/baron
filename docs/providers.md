@@ -20,12 +20,16 @@ the recipes changes.
 
 Every provider also exposes the **escape hatch** (`baron_native_request`, ARCHITECTURE decision #18):
 a clearly-labeled, last-resort, non-portable raw authenticated REST call. It only reaches providers
-your policy already binds — prefer the normalized tools above. The `docs` port is declared but not yet
+your policy already binds — prefer the normalized tools above. A body goes as `application/json`
+unless the provider needs something else: on Azure DevOps a `PATCH` whose body is an array (a JSON
+Patch document, which is what a work-item update is) goes as `application/json-patch+json`. Pass
+`contentType` to choose another. The `docs` port is declared but not yet
 implemented (v2); binding `policy.providers.docs` throws `DOCS_UNSUPPORTED`.
 
 `ci` and `deploy` reuse the **same** credentials/coordinates as `issues`/`scm` on that provider — no
 extra env keys and no `baron init` step, because the status maps below are vendor-fixed adapter
-knowledge, not user-confirmed roles. `notify` (Slack) uses `SLACK_BOT_TOKEN` + `SLACK_CHANNEL`.
+knowledge, not user-confirmed roles. `notify` (Slack) needs `SLACK_BOT_TOKEN`. `SLACK_CHANNEL` is optional: it is the default for a
+message that names no channel of its own.
 
 ## Issues capabilities
 

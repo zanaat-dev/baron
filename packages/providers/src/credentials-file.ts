@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { TransportHooks } from './index.js';
+import { mergeCredentials } from './credentials.js';
+import type { Env, TransportHooks } from './index.js';
 import { credentialsPath } from './paths.js';
 
 /**
@@ -29,14 +30,29 @@ export function upsertCredentials(text: string, patch: Readonly<Record<string, s
   return `${out.join('\n')}\n`;
 }
 
+function readIfPresent(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * The hook a live installation hands its transports: rotated tokens go back into
+ * The hooks a live installation hands its transports: rotated tokens go back into
  * `<root>/.baron/credentials`, the gitignored file `baron init` wrote them to. Without it a
  * browser sign-in whose refresh token rotates on every use is good for exactly one process.
+ *
+ * Given the process environment, the credentials can also be read again — the environment
+ * overlaid on the file as it is now — so a port missing a key picks up a file written after start.
  */
-export function createCredentialsFileHooks(root: string): TransportHooks {
+export function createCredentialsFileHooks(root: string, env?: Env): TransportHooks {
   const path = credentialsPath(root);
   return {
+    credentialsLocation: path,
+    ...(env !== undefined
+      ? { reloadCredentials: () => mergeCredentials(env, readIfPresent(path)) }
+      : {}),
     persistCredentials(patch) {
       let current = '';
       try {

@@ -104,6 +104,7 @@ export async function runRecipeFile(options: RunRecipeFileOptions): Promise<RunR
   }
   const ports = {
     ...buildPorts(parsePolicyJson(policyRaw), options.env, undefined, {
+      credentialsLocation: credentialsPath(options.root),
       // Through the CLI's own file system, so a test sees the write and a rotated token lands in
       // the same credentials file the recipe's env was read from.
       persistCredentials: (patch) => {

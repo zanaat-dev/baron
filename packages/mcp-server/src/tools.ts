@@ -772,6 +772,14 @@ export const NATIVE_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
         },
         query: { type: 'object', additionalProperties: { type: 'string' } },
         body: { description: 'JSON request body (any shape).' },
+        contentType: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'Media type of the body, for an endpoint that refuses plain JSON. Defaults to what the ' +
+            'provider expects: application/json-patch+json for an Azure DevOps PATCH whose body is ' +
+            'an array (work items), else application/json.',
+        },
       },
     },
   },
@@ -1569,11 +1577,13 @@ export function callNativeTool(
       return run(() => {
         const query = optionalStringRecord(args, 'query');
         const body = args?.body;
+        const contentType = optionalString(args, 'contentType');
         return access(requireString(args, 'provider'), {
           method: requireString(args, 'method'),
           path: requireString(args, 'path'),
           ...(query !== undefined ? { query } : {}),
           ...(body !== undefined ? { body } : {}),
+          ...(contentType !== undefined ? { contentType } : {}),
         });
       });
     default:

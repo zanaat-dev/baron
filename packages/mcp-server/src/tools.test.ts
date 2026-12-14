@@ -252,6 +252,34 @@ describe('native escape hatch', () => {
     ]);
   });
 
+  it('passes a content type through, for an endpoint that takes something other than JSON', async () => {
+    const calls: unknown[] = [];
+    const access: NativeAccess = async (_provider, req) => {
+      calls.push(req);
+      return { status: 200, ok: true, body: {}, truncated: false };
+    };
+    const result = await dispatchTool({ nativeAccess: access }, NATIVE_TOOL_NAMES.request, {
+      provider: 'azure-devops',
+      method: 'PATCH',
+      path: '/p/_apis/wit/workitems/1',
+      body: [],
+      contentType: 'application/json-patch+json',
+    });
+    expect(result.isError).toBeUndefined();
+    expect(calls).toEqual([
+      {
+        method: 'PATCH',
+        path: '/p/_apis/wit/workitems/1',
+        body: [],
+        contentType: 'application/json-patch+json',
+      },
+    ]);
+    const definition = activeToolDefinitions({ nativeAccess: access }).find(
+      (t) => t.name === NATIVE_TOOL_NAMES.request,
+    );
+    expect(definition?.inputSchema.properties).toHaveProperty('contentType');
+  });
+
   it('advertises the escape hatch only when nativeAccess is wired', () => {
     expect(
       activeToolDefinitions({ nativeAccess: okAccess }).some(

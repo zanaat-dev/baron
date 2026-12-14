@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BaronError, type BaronPolicyFile, serializePolicy } from '@zanaat/baron-core';
-import { policyPath } from '@zanaat/baron-providers';
+import { CREDENTIALS_MISSING, credentialsPath, policyPath } from '@zanaat/baron-providers';
 import { describe, expect, it } from 'vitest';
 import { loadPorts } from './load.js';
 
@@ -50,4 +50,43 @@ describe('loadPorts', () => {
       expect(ports.knowledge).toBeDefined();
     });
   });
+
+  // Found on BeeMaster: in a git worktree with no `.baron/credentials`, the server started on a
+  // partial environment, and a credentials file written afterwards changed nothing until restart.
+  it('names the missing keys and the file, and reads the file again on the next call', async () => {
+    await withTempRootAsync(async (root) => {
+      mkdirSync(join(root, '.baron'), { recursive: true });
+      writeFileSync(policyPath(root), serializePolicy(githubPolicy), 'utf8');
+      const ports = loadPorts(root, { GITHUB_OWNER: 'o' });
+
+      const first = await refusal(() => ports.scm?.prStatus('1'));
+      expect(first.code).toBe(CREDENTIALS_MISSING);
+      expect(first.details?.missing).toEqual(['GITHUB_REPO', 'GITHUB_TOKEN']);
+      expect(first.message).toContain(credentialsPath(root));
+
+      writeFileSync(credentialsPath(root), 'GITHUB_REPO=r\n', 'utf8');
+      const second = await refusal(() => ports.scm?.prStatus('1'));
+      expect(second.details?.missing).toEqual(['GITHUB_TOKEN']);
+    });
+  });
 });
+
+async function withTempRootAsync(fn: (root: string) => Promise<void>): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), 'baron-mcp-'));
+  try {
+    await fn(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function refusal(call: () => Promise<unknown> | undefined): Promise<BaronError> {
+  const error = await Promise.resolve()
+    .then(call)
+    .then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+  expect(error).toBeInstanceOf(BaronError);
+  return error as BaronError;
+}
