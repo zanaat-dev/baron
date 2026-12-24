@@ -24,6 +24,11 @@ refused with `CREDENTIALS_MISSING`, naming each missing key and the credentials 
 `.baron/credentials` again. Filling in the file, for example in a fresh git worktree that has none
 because the file is gitignored, takes effect on the next call without a restart.
 
+A GitHub token that has expired or been revoked is refused with `CREDENTIAL_REJECTED`, which says to
+run `baron init`. The running server picks the new token up by itself: when GitHub rejects the one it
+holds, it reads `.baron/credentials` once more and repeats that request if the token there differs.
+Tokens for other providers are read when the server starts, so replacing one still needs a restart.
+
 ## Tools
 
 | Tool | Port | Ops |

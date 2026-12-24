@@ -115,7 +115,7 @@ registered handler) is a reason you still need to read them off the screen, and 
 all when output is not going to a terminal. No client secret is involved, which is precisely why a
 local CLI can do it — the same mechanism `gh` uses.
 
-**It is on by default.** Baron ships the client id of its own GitHub App, registered under the
+**It is on by default.** Baron ships the client id of its own OAuth App, registered under the
 `zanaat-dev` organisation that owns this repository, so an interactive `baron init` offers the browser
 sign-in without anyone registering anything first. A client id is public by design — it is not a
 secret, and it grants nothing on its own. What it identifies is the consent screen you approve, and
@@ -123,8 +123,12 @@ shipping one means that screen names Baron rather than whichever stranger's app 
 happened to belong to.
 
 The id is shared; the tokens are not. Every install completes its own flow and receives its own
-token, scoped to the repositories that install approves, revocable at any time from GitHub's
-*Applications* settings without affecting anyone else.
+token, revocable at any time from GitHub's *Applications* settings without affecting anyone else. It
+carries the `repo` scope, so it reaches every repository you can reach, not only this one.
+
+If the sign-in stops working, run `baron init` again: it notices that GitHub rejects the stored token
+and offers the browser sign-in. Answer no when it asks to overwrite `policy.json`; the new token is
+already saved by then.
 
 To point the flow at your own app instead — an organisation that would rather approve its own — set:
 

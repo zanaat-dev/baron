@@ -224,7 +224,10 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorReport> {
   const credentials = await checkCredentials(policy, probeFor);
 
   const ok =
-    drift.length === 0 && !credentials.some((f) => f.status === 'denied' || f.status === 'error');
+    drift.length === 0 &&
+    !credentials.some(
+      (f) => f.status === 'denied' || f.status === 'rejected' || f.status === 'error',
+    );
   return {
     ok,
     policyPath: path,

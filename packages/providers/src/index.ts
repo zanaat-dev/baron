@@ -17,6 +17,7 @@ import {
   BARON_GITHUB_CLIENT_ID,
   type DeviceAuth,
   GITHUB_PROVIDER,
+  type GithubTransportOptions,
   createGithubCiTransport,
   createGithubCredentialProbe,
   createGithubDeployTransport,
@@ -128,8 +129,9 @@ export interface TransportHooks {
     | undefined;
   /**
    * The credentials as they stand now, read again from wherever the installation keeps them. Asked
-   * only while a port is missing a key it needs, so a credentials file written after a long-lived
-   * process started (a fresh git worktree has none) is picked up without a restart.
+   * while a port is missing a key it needs, and by a transport whose provider rejected the key it
+   * has, so a credentials file written or replaced after a long-lived process started (a fresh git
+   * worktree has none, a sign-in can expire) is picked up without a restart.
    */
   readonly reloadCredentials?: (() => Env) | undefined;
   /** Where those credentials live, named in the error that says one is missing. */
@@ -181,12 +183,12 @@ export interface ProviderDescriptor {
   readonly scmManifest?: ScmManifest;
   /** Env keys for the scm transport (Azure adds AZURE_DEVOPS_REPO over the issues keys). */
   readonly scmCredentialEnvKeys?: readonly string[];
-  createScmTransport?(env: Env): ScmTransport;
+  createScmTransport?(env: Env, hooks?: TransportHooks): ScmTransport;
   // ci port
   readonly ciManifest?: CiManifest;
   readonly ciStatusMaps?: CiStatusMaps;
   readonly ciCredentialEnvKeys?: readonly string[];
-  createCiTransport?(env: Env): CiTransport;
+  createCiTransport?(env: Env, hooks?: TransportHooks): CiTransport;
   // notify port
   readonly notifyManifest?: NotifyManifest;
   readonly notifyCredentialEnvKeys?: readonly string[];
@@ -195,9 +197,26 @@ export interface ProviderDescriptor {
   readonly deployManifest?: DeployManifest;
   readonly deployStatusMaps?: DeployStatusMaps;
   readonly deployCredentialEnvKeys?: readonly string[];
-  createDeployTransport?(env: Env): DeployTransport;
+  createDeployTransport?(env: Env, hooks?: TransportHooks): DeployTransport;
   // provider-native escape hatch (decision #18): raw authenticated REST, last resort, non-portable
   readonly nativeHttp?: NativeHttp;
+}
+
+/**
+ * The repository and token every GitHub transport is built from. With hooks that can read the
+ * credentials again, a token GitHub rejects is exchanged for the one stored now, if it differs.
+ */
+function githubConnection(
+  env: Env,
+  hooks?: TransportHooks,
+): Pick<GithubTransportOptions, 'owner' | 'repo' | 'token' | 'replacementToken'> {
+  const reload = hooks?.reloadCredentials;
+  return {
+    owner: env.GITHUB_OWNER ?? '',
+    repo: env.GITHUB_REPO ?? '',
+    token: env.GITHUB_TOKEN ?? '',
+    ...(reload !== undefined ? { replacementToken: () => reload().GITHUB_TOKEN } : {}),
+  };
 }
 
 const DESCRIPTORS: Record<string, ProviderDescriptor> = {
@@ -414,11 +433,9 @@ const DESCRIPTORS: Record<string, ProviderDescriptor> = {
     manifest: githubManifest,
     credentialEnvKeys: ['GITHUB_OWNER', 'GITHUB_REPO', 'GITHUB_TOKEN'],
     linkMap: exampleGithubLinkMap,
-    createTransport(env) {
+    createTransport(env, hooks) {
       return createGithubTransport({
-        owner: env.GITHUB_OWNER ?? '',
-        repo: env.GITHUB_REPO ?? '',
-        token: env.GITHUB_TOKEN ?? '',
+        ...githubConnection(env, hooks),
       });
     },
     createIntrospector(env) {
@@ -448,32 +465,26 @@ const DESCRIPTORS: Record<string, ProviderDescriptor> = {
     },
     scmManifest: githubScmManifest,
     scmCredentialEnvKeys: ['GITHUB_OWNER', 'GITHUB_REPO', 'GITHUB_TOKEN'],
-    createScmTransport(env) {
+    createScmTransport(env, hooks) {
       return createGithubScmTransport({
-        owner: env.GITHUB_OWNER ?? '',
-        repo: env.GITHUB_REPO ?? '',
-        token: env.GITHUB_TOKEN ?? '',
+        ...githubConnection(env, hooks),
         ...(env.GITHUB_BASE_BRANCH !== undefined ? { baseBranch: env.GITHUB_BASE_BRANCH } : {}),
       });
     },
     ciManifest: githubCiManifest,
     ciStatusMaps: githubCiStatusMaps,
     ciCredentialEnvKeys: ['GITHUB_OWNER', 'GITHUB_REPO', 'GITHUB_TOKEN'],
-    createCiTransport(env) {
+    createCiTransport(env, hooks) {
       return createGithubCiTransport({
-        owner: env.GITHUB_OWNER ?? '',
-        repo: env.GITHUB_REPO ?? '',
-        token: env.GITHUB_TOKEN ?? '',
+        ...githubConnection(env, hooks),
       });
     },
     deployManifest: githubDeployManifest,
     deployStatusMaps: githubDeployStatusMaps,
     deployCredentialEnvKeys: ['GITHUB_OWNER', 'GITHUB_REPO', 'GITHUB_TOKEN'],
-    createDeployTransport(env) {
+    createDeployTransport(env, hooks) {
       return createGithubDeployTransport({
-        owner: env.GITHUB_OWNER ?? '',
-        repo: env.GITHUB_REPO ?? '',
-        token: env.GITHUB_TOKEN ?? '',
+        ...githubConnection(env, hooks),
       });
     },
     nativeHttp: {
@@ -576,13 +587,14 @@ export function buildScmPort(
   if (descriptor.scmManifest === undefined || descriptor.createScmTransport === undefined) {
     throw new BaronError(`Provider '${provider}' has no scm adapter.`, 'SCM_UNSUPPORTED');
   }
+  const createScmTransport = descriptor.createScmTransport;
   return new BaseScmAdapter(
     descriptor.scmManifest,
     credentialGated(
       { provider, port: 'scm' },
       descriptor.scmCredentialEnvKeys ?? [],
       env,
-      descriptor.createScmTransport,
+      (current) => createScmTransport(current, hooks),
       hooks,
     ),
     gapPolicy,
@@ -610,6 +622,7 @@ export function buildCiPort(
   ) {
     throw new BaronError(`Provider '${provider}' has no ci adapter.`, 'CI_UNSUPPORTED');
   }
+  const createCiTransport = descriptor.createCiTransport;
   return new BaseCiAdapter(
     descriptor.ciManifest,
     descriptor.ciStatusMaps,
@@ -617,7 +630,7 @@ export function buildCiPort(
       { provider, port: 'ci' },
       descriptor.ciCredentialEnvKeys ?? [],
       env,
-      descriptor.createCiTransport,
+      (current) => createCiTransport(current, hooks),
       hooks,
     ),
     gapPolicy,
@@ -697,6 +710,7 @@ export function buildDeployPort(
     // to 'unknown' (a silent gap, invariant #5). Mirrors buildCiPort's requirement.
     throw new BaronError(`Provider '${provider}' has no deploy adapter.`, 'DEPLOY_UNSUPPORTED');
   }
+  const createDeployTransport = descriptor.createDeployTransport;
   return new BaseDeployAdapter(
     descriptor.deployManifest,
     descriptor.deployStatusMaps,
@@ -704,7 +718,7 @@ export function buildDeployPort(
       { provider, port: 'deploy' },
       descriptor.deployCredentialEnvKeys ?? [],
       env,
-      descriptor.createDeployTransport,
+      (current) => createDeployTransport(current, hooks),
       hooks,
     ),
     gapPolicy,

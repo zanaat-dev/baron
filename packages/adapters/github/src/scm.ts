@@ -1,5 +1,4 @@
 import {
-  ASSIGNEE_ME,
   BaronError,
   BaseScmAdapter,
   type CheckRollup,
@@ -23,6 +22,7 @@ import {
   type ScmManifest,
   type ScmTransport,
 } from '@zanaat/baron-core';
+import { createLoginResolver } from './login.js';
 import { createGithubOctokit } from './octokit.js';
 import { GITHUB_PROVIDER } from './provider.js';
 import type { GithubTransportOptions } from './transport.js';
@@ -140,17 +140,10 @@ const MERGE_METHOD: Record<MergeStrategy, 'merge' | 'squash' | 'rebase'> = {
 };
 
 export function createGithubScmTransport(options: GithubTransportOptions): ScmTransport {
-  const { owner, repo, token, baseBranch } = options;
-  const octokit = createGithubOctokit(token, 'scm');
-
-  // '@me' has no REST equivalent; resolve the token's login once and cache it (same contract as the
-  // issues transport, so a PR and its work item end up assigned to the same person).
-  let myLogin: Promise<string> | undefined;
-  const resolveAssignee = (assignee: string): Promise<string> => {
-    if (assignee !== ASSIGNEE_ME) return Promise.resolve(assignee);
-    myLogin ??= octokit.rest.users.getAuthenticated().then(({ data }) => data.login);
-    return myLogin;
-  };
+  const { owner, repo, token, baseBranch, replacementToken } = options;
+  const octokit = createGithubOctokit(token, 'scm', replacementToken);
+  // Same resolver as the issues transport, so a PR and its work item go to the same person.
+  const resolveAssignee = createLoginResolver(octokit);
 
   /** The commit a merged pull request left on its base branch (squash, merge or rebase). */
   async function mergeCommitOf(prNumber: number): Promise<string | undefined> {

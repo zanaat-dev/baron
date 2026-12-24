@@ -1,10 +1,12 @@
-import type {
-  CredentialCapability,
-  CredentialFinding,
-  CredentialProbe,
-  CredentialStatus,
+import {
+  type CredentialCapability,
+  type CredentialFinding,
+  type CredentialProbe,
+  CredentialRejectedError,
+  type CredentialStatus,
 } from '@zanaat/baron-core';
-import { acceptedPermission, createGithubOctokit } from './octokit.js';
+import { HTTP_UNAUTHORIZED, acceptedPermission, createGithubOctokit } from './octokit.js';
+import { GITHUB_PROVIDER } from './provider.js';
 import type { GithubTransportOptions } from './transport.js';
 
 /**
@@ -76,6 +78,14 @@ export function createGithubCredentialProbe(options: GithubTransportOptions): Cr
           status: 'unknown',
           nativePermission,
           detail: `probe did not complete: ${String(error)}`,
+        };
+      }
+      if (failure.status === HTTP_UNAUTHORIZED) {
+        return {
+          capability,
+          status: 'rejected',
+          nativePermission,
+          detail: new CredentialRejectedError(GITHUB_PROVIDER, failure.message).message,
         };
       }
       if (failure.status === 403 || failure.status === 404) {
