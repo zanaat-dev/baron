@@ -71,6 +71,10 @@ overlaid by a gitignored `.baron/credentials` file (`KEY=VALUE` lines; `#` comme
 present — a real environment variable wins over the file. `baron init` scaffolds
 `.baron/credentials.example` and gitignores the real file.
 
+A git worktree with no `.baron/credentials` of its own uses the main checkout's. Do not copy the file
+into a worktree: a browser sign-in is renewed with a token that works once, so the first copy to
+renew signs the others out.
+
 | Provider | Keys |
 | --- | --- |
 | Azure DevOps | `AZURE_DEVOPS_ORG`, `AZURE_DEVOPS_PROJECT`, `AZURE_DEVOPS_REPO` (scm), `AZURE_DEVOPS_TOKEN` |
@@ -125,6 +129,15 @@ happened to belong to.
 The id is shared; the tokens are not. Every install completes its own flow and receives its own
 token, revocable at any time from GitHub's *Applications* settings without affecting anyone else. It
 carries the `repo` scope, so it reaches every repository you can reach, not only this one.
+
+GitHub issues this token for eight hours, with a refresh token that Baron stores beside it
+(`GITHUB_REFRESH_TOKEN`, `GITHUB_TOKEN_EXPIRES_AT`, `GITHUB_OAUTH_CLIENT_ID`) and uses to renew it, so
+you do not notice. The renewed pair is written back to `.baron/credentials`, under a lock, because the
+CLI and any number of MCP servers may share the file. Two things follow. Every Baron that shares the
+file has to be 0.46.0 or later, since an older one cannot renew and stops when another one does. And
+the token is of no use copied elsewhere, a CI secret for example: paste a fine-grained token there. A
+personal token, or any token from the environment, is never renewed. A sign-in that goes unused for
+six months ends.
 
 If the sign-in stops working, run `baron init` again: it notices that GitHub rejects the stored token
 and offers the browser sign-in. Answer no when it asks to overwrite `policy.json`; the new token is

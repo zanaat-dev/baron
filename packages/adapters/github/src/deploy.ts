@@ -38,8 +38,8 @@ export const githubDeployStatusMaps: DeployStatusMaps = {
 const DEFAULT_LIMIT = 20;
 
 export function createGithubDeployTransport(options: GithubTransportOptions): DeployTransport {
-  const { owner, repo, token, replacementToken } = options;
-  const octokit = createGithubOctokit(token, 'deploy', replacementToken);
+  const { owner, repo, replaceToken } = options;
+  const octokit = createGithubOctokit(options, 'deploy', replaceToken);
 
   return {
     async listEnvironments(query: EnvironmentQuery): Promise<readonly Environment[]> {

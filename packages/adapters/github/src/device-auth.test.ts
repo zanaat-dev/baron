@@ -76,7 +76,33 @@ describe('github device flow', () => {
     for (const call of fetchImpl.calls) {
       expect(Object.keys(call)).not.toContain('client_secret');
     }
-    expect(fetchImpl.calls[0]).toMatchObject({ client_id: 'cid', scope: 'repo' });
+    expect(fetchImpl.calls[0]).toMatchObject({ client_id: 'cid', scope: 'repo offline_access' });
+  });
+
+  it('asks for a token that expires, and hands over what renews it', async () => {
+    const { device } = auth([
+      CODE,
+      { access_token: 'gho_x', refresh_token: 'ghr_x', expires_in: 28_800 },
+    ]);
+    const { token, extras } = await device.authorize(() => {});
+    expect(token).toBe('gho_x');
+    expect(extras).toMatchObject({ GITHUB_REFRESH_TOKEN: 'ghr_x', GITHUB_OAUTH_CLIENT_ID: 'cid' });
+    expect(Date.parse(extras?.GITHUB_TOKEN_EXPIRES_AT ?? '')).toBeGreaterThan(Date.now());
+  });
+
+  it.each([
+    ['repo,read:org', 'repo read:org offline_access'],
+    ['repo offline_access', 'repo offline_access'],
+  ])('adds that to a configured scope once (%s)', async (scope, asked) => {
+    const fetchImpl = fakeFetch([CODE, { access_token: 'gho_x' }]);
+    const device = createGithubDeviceAuth({
+      clientId: 'cid',
+      scope,
+      fetchImpl,
+      sleep: async () => {},
+    });
+    await device.authorize(() => {});
+    expect(fetchImpl.calls[0]).toMatchObject({ scope: asked });
   });
 
   it('backs off when GitHub says slow_down rather than hammering it', async () => {

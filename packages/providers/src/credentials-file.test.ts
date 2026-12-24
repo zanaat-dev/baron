@@ -35,6 +35,10 @@ describe('upsertCredentials', () => {
     );
   });
 
+  it('replaces every line that sets a key, because the last one is the one that counts', () => {
+    expect(upsertCredentials('A=1\nB=2\nA=3\n', { A: 'new' })).toBe('A=new\nB=2\nA=new\n');
+  });
+
   it('creates the file content from nothing', () => {
     expect(upsertCredentials('', { A: '1' })).toBe('A=1\n');
   });

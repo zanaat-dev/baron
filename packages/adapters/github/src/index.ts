@@ -107,7 +107,6 @@ export {
 } from './device-auth.js';
 export {
   GITHUB_API_VERSION,
-  type ReplacementToken,
   acceptedPermission,
   createGithubOctokit,
 } from './octokit.js';
@@ -128,3 +127,14 @@ export {
   githubDeployManifest,
   githubDeployStatusMaps,
 } from './deploy.js';
+export {
+  GITHUB_OAUTH_CLIENT_ID_KEY,
+  GITHUB_REFRESH_TOKEN_KEY,
+  GITHUB_SIGN_IN_KEYS,
+  GITHUB_TOKEN_EXPIRES_AT_KEY,
+  type GithubSignInStore,
+  type GithubToken,
+  githubTokenIn,
+  isExpiring,
+  replaceGithubToken,
+} from './oauth.js';

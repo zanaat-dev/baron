@@ -15,6 +15,7 @@ import {
   mergeCredentials,
 } from '@zanaat/baron-providers';
 import { type RecipeAsker, newRunId } from '@zanaat/baron-recipes';
+import { loadCredentials } from './credentials.js';
 import { runDoctor } from './doctor.js';
 import { runInit } from './init.js';
 import { policyPath } from './paths.js';
@@ -93,9 +94,9 @@ function parseFlags(args: readonly string[]): {
   return { flags, positionals };
 }
 
-/** Overlay the gitignored `.baron/credentials` file (if any) onto the process env for this root. */
-function effectiveEnv(ports: CliPorts, root: string): Env {
-  return mergeCredentials(ports.env, ports.fs.read(credentialsPath(root)));
+/** The process environment over this root's gitignored credentials, an expiring sign-in renewed. */
+async function effectiveEnv(ports: CliPorts, root: string): Promise<Env> {
+  return (await loadCredentials(ports.fs, root, ports.env)).env;
 }
 
 async function cmdInit(flags: Record<string, string>, ports: CliPorts): Promise<number> {
@@ -106,7 +107,7 @@ async function cmdInit(flags: Record<string, string>, ports: CliPorts): Promise<
     ...(flags.provider !== undefined ? { issuesProvider: flags.provider } : {}),
     fs: ports.fs,
     prompter: ports.prompter,
-    env: effectiveEnv(ports, root),
+    env: await effectiveEnv(ports, root),
     force: flags.force === 'true',
     afterWrite: () => provisionRoleLabels(ports, root),
   });
@@ -136,7 +137,7 @@ async function provisionRoleLabels(ports: CliPorts, root: string): Promise<void>
   ];
   if (specs.length === 0) return;
   try {
-    const provisioned = await buildIssuesPort(config, effectiveEnv(ports, root)).ensureLabels(
+    const provisioned = await buildIssuesPort(config, await effectiveEnv(ports, root)).ensureLabels(
       specs,
     );
     // Only claim what happened: on a provider whose labels exist by being used (Jira) the call is
@@ -160,7 +161,7 @@ async function provisionRoleLabels(ports: CliPorts, root: string): Promise<void>
 
 async function cmdDoctor(flags: Record<string, string>, ports: CliPorts): Promise<number> {
   const root = flags.root ?? '.';
-  const report = await runDoctor({ root, fs: ports.fs, env: effectiveEnv(ports, root) });
+  const report = await runDoctor({ root, fs: ports.fs, env: await effectiveEnv(ports, root) });
 
   const denied = report.credentials.filter((f) => f.status === 'denied');
   const unknown = report.credentials.filter((f) => f.status === 'unknown');
@@ -255,7 +256,7 @@ async function cmdRun(flags: Record<string, string>, ports: CliPorts): Promise<n
       recipePath,
       fs: ports.fs,
       asker: ports.asker,
-      env: effectiveEnv(ports, root),
+      env: ports.env,
       runId,
       resume,
     });

@@ -140,8 +140,8 @@ const MERGE_METHOD: Record<MergeStrategy, 'merge' | 'squash' | 'rebase'> = {
 };
 
 export function createGithubScmTransport(options: GithubTransportOptions): ScmTransport {
-  const { owner, repo, token, baseBranch, replacementToken } = options;
-  const octokit = createGithubOctokit(token, 'scm', replacementToken);
+  const { owner, repo, baseBranch, replaceToken } = options;
+  const octokit = createGithubOctokit(options, 'scm', replaceToken);
   // Same resolver as the issues transport, so a PR and its work item go to the same person.
   const resolveAssignee = createLoginResolver(octokit);
 

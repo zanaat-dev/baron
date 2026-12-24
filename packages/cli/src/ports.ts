@@ -1,3 +1,4 @@
+import type { CredentialsStore } from '@zanaat/baron-providers';
 /**
  * The side-effecting surfaces the CLI commands depend on, expressed as narrow ports so the command
  * logic (`runInit` / `runDoctor`) is unit-testable with in-memory fakes. The real Node-backed
@@ -11,6 +12,11 @@ export interface FileSystem {
   exists(path: string): boolean;
   /** Create a directory and any missing parents (idempotent). */
   mkdirp(path: string): void;
+  /**
+   * The project's credentials file, when this file system can share it with other processes safely.
+   * Absent in a test, where {@link credentialsStore} makes one from the operations above.
+   */
+  credentialsStore?(root: string): CredentialsStore;
 }
 
 export interface Prompter {
