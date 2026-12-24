@@ -2,6 +2,7 @@ import {
   type AuthorizedCredential,
   BaronError,
   type BaronPolicyFile,
+  type CredentialProbe,
   type DeviceAuth,
   type Introspector,
   type NativeTarget,
@@ -51,6 +52,12 @@ export interface InitOptions {
   readonly openBrowser?: (url: string) => boolean;
   /** Injected sign-in flow (tests), used in place of the provider's own when the token is missing. */
   readonly deviceAuth?: DeviceAuth;
+  /**
+   * Injected credential probe (tests), used to notice a stored credential its provider no longer
+   * accepts. Defaults to the provider's own, except beside an injected `introspector`: that run is
+   * meant to stay off the network.
+   */
+  readonly probeFor?: (provider: string, env: Env) => CredentialProbe | undefined;
   /**
    * Work the caller must finish before init signs off — provisioning the provider's workflow labels,
    * today. A callback rather than something the caller runs after `runInit` returns, because the
@@ -232,6 +239,38 @@ function writeCredentialsFile(
 }
 
 /**
+ * The secrets among `ownerOf`'s keys that are filled in and that their provider rejects.
+ *
+ * Gathering used to look only for EMPTY keys, so an expired sign-in counted as set: `init` asked
+ * nothing and the person had to know to blank the key by hand. Asked with one read per provider. A
+ * probe that cannot answer (no network, half the keys missing) reports nothing here, because only a
+ * plain rejection is a reason to ask someone for a new credential.
+ */
+async function rejectedSecrets(
+  ownerOf: ReadonlyMap<string, ProviderDescriptor>,
+  issuesOwner: ProviderDescriptor,
+  existing: Env,
+  probeFor: (provider: string, env: Env) => CredentialProbe | undefined,
+): Promise<string[]> {
+  const rejected: string[] = [];
+  for (const owner of new Set(ownerOf.values())) {
+    const keys = [...ownerOf].filter(([, o]) => o === owner).map(([key]) => key);
+    if (keys.some((key) => (existing[key] ?? '') === '')) continue;
+    try {
+      const findings = await probeFor(owner.id, existing)?.probe([
+        owner === issuesOwner ? 'issues:read' : 'scm:read',
+      ]);
+      if (findings?.some((f) => f.status === 'rejected') === true) {
+        rejected.push(...keys.filter((key) => SECRET_KEY.test(key)));
+      }
+    } catch {
+      // Introspection asks the same provider next, and reports what is wrong with the whole error.
+    }
+  }
+  return rejected;
+}
+
+/**
  * Gather the provider's credentials so `baron init` is a single command instead of "hand-create
  * .baron/credentials, THEN run init". Keys already set (env or an existing file) are kept; GitHub
  * owner/repo are auto-detected from the git remote; the rest are prompted (secrets entered hidden).
@@ -252,8 +291,9 @@ async function ensureCredentials(
    * the same pass, because two credential prompts separated by an introspection is how a user ends
    * up with half a setup.
    */
-  scmDescriptor?: ProviderDescriptor,
-  injectedDeviceAuth?: DeviceAuth,
+  scmDescriptor: ProviderDescriptor | undefined,
+  injectedDeviceAuth: DeviceAuth | undefined,
+  probeFor: (provider: string, env: Env) => CredentialProbe | undefined,
 ): Promise<Env> {
   // Which provider each key belongs to, so the guidance shown and the browser sign-in offered are
   // the ones for the provider actually being asked about.
@@ -269,18 +309,33 @@ async function ensureCredentials(
   }
   const required = [...ownerOf.keys()];
   const existing = mergeCredentials(env, fs.read(credentialsPath(root)));
-  const missing = required.filter((key) => {
-    const v = existing[key];
-    return v === undefined || v === '';
-  });
+  const fileValues: Record<string, string> = {
+    ...parseCredentials(fs.read(credentialsPath(root)) ?? ''),
+  };
+  // Replacing a credential means asking for one, so a run nobody can answer does not look: the
+  // introspection that follows fails with the provider's rejection instead.
+  const rejected = nonInteractive
+    ? []
+    : await rejectedSecrets(ownerOf, descriptor, existing, probeFor);
+  // A value the file does not hold came from the environment, and the environment wins over the
+  // file: a new token saved beside it would never be used.
+  const fromEnvironment = rejected.filter((key) => fileValues[key] !== existing[key]);
+  if (fromEnvironment.length > 0) {
+    throw new BaronError(
+      `${fromEnvironment.join(', ')} is set in your environment, and the provider rejects it: it has expired, been revoked, or was never valid. ` +
+        `The environment wins over ${CREDENTIALS_IGNORE_ENTRY}, so replace or unset it there, then re-run \`baron init\`.`,
+      'CREDENTIAL_REJECTED',
+    );
+  }
+  const missing = required.filter((key) => (existing[key] ?? '') === '' || rejected.includes(key));
   if (missing.length === 0) return existing;
 
   const detected = detectGitCoordinates(fs.read(gitConfigPath(root)));
-  const fileValues: Record<string, string> = {
-    ...(fs.read(credentialsPath(root)) !== undefined
-      ? parseCredentials(fs.read(credentialsPath(root)) as string)
-      : {}),
-  };
+  for (const key of rejected) {
+    prompter.note(
+      `\n${ownerOf.get(key)?.displayName} rejected the stored ${key}: it has expired, been revoked, or was never valid.`,
+    );
+  }
 
   prompter.note(
     `\nSetting up credentials → ${CREDENTIALS_IGNORE_ENTRY} (gitignored, never committed).`,
@@ -368,7 +423,13 @@ async function ensureCredentials(
   ensureGitignored(fs, root);
   prompter.note(`Saved ${CREDENTIALS_IGNORE_ENTRY} (gitignored — your token is not committed).`);
 
-  const effective = mergeCredentials(env, fs.read(credentialsPath(root)));
+  // `env` may already hold the file's earlier values, and it wins in the merge, so what was just
+  // replaced is laid over the top.
+  const effective: Env = {
+    ...mergeCredentials(env, fs.read(credentialsPath(root))),
+    ...Object.fromEntries(rejected.map((key) => [key, fileValues[key]])),
+    ...authorized?.extras,
+  };
   const stillMissing = required.filter((key) => {
     const v = effective[key];
     return v === undefined || v === '';
@@ -805,6 +866,10 @@ export async function runInit(options: InitOptions): Promise<InitResult> {
     options.openBrowser ?? openInBrowser,
     scmProvider === undefined ? undefined : getProviderDescriptor(scmProvider),
     options.deviceAuth,
+    options.probeFor ??
+      (options.introspector !== undefined
+        ? () => undefined
+        : (provider, env) => getProviderDescriptor(provider).createCredentialProbe?.(env)),
   );
 
   // Built INSIDE the try: an adapter may refuse a malformed credential when it is constructed

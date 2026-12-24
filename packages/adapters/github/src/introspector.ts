@@ -1,5 +1,9 @@
-import type { Introspector, ProviderIntrospection } from '@zanaat/baron-core';
-import { createGithubOctokit } from './octokit.js';
+import {
+  CredentialRejectedError,
+  type Introspector,
+  type ProviderIntrospection,
+} from '@zanaat/baron-core';
+import { HTTP_UNAUTHORIZED, createGithubOctokit } from './octokit.js';
 import { GITHUB_PROVIDER } from './provider.js';
 import type { GithubTransportOptions } from './transport.js';
 
@@ -42,7 +46,13 @@ export function createGithubIntrospector(options: GithubTransportOptions): Intro
             }
           }
         }
-      } catch {
+      } catch (error) {
+        const { status, message } = error as { status?: unknown; message?: unknown };
+        // A rejected token says nothing about Issue Types. Read as "not available", it let `init`
+        // carry on with a dead credential and propose a map without the types the repo really has.
+        if (status === HTTP_UNAUTHORIZED) {
+          throw new CredentialRejectedError(GITHUB_PROVIDER, String(message));
+        }
         // Issue Types disabled / not available -> 'issue' alone still describes this repo.
       }
 

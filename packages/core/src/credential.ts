@@ -27,8 +27,11 @@ export type CredentialCapability = (typeof CREDENTIAL_CAPABILITIES)[number];
  * cannot report what a credential may do — and must not turn a correctly configured install red.
  * `error` is the probe running and failing, which means something IS wrong; collapsing the two let
  * `baron doctor` lead with OK and exit 0 while it had in fact verified nothing.
+ *
+ * `rejected` is about the credential, not the capability: the provider does not accept it at all, so
+ * granting a permission would change nothing and the remedy is a new credential.
  */
-export const CREDENTIAL_STATUSES = ['granted', 'denied', 'unknown', 'error'] as const;
+export const CREDENTIAL_STATUSES = ['granted', 'denied', 'rejected', 'unknown', 'error'] as const;
 
 export type CredentialStatus = (typeof CREDENTIAL_STATUSES)[number];
 

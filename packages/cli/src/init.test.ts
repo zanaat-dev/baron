@@ -4,8 +4,8 @@ import {
   githubIntrospectionFixture,
   scopedIntrospectionFixture,
 } from '@zanaat/baron-conformance';
-import { parsePolicy, resolveIssuesConfig } from '@zanaat/baron-core';
-import { describe, expect, it } from 'vitest';
+import { type CredentialCapability, parsePolicy, resolveIssuesConfig } from '@zanaat/baron-core';
+import { describe, expect, it, vi } from 'vitest';
 import { memoryFileSystem, scriptedPrompter } from './fakes.js';
 import { gitignoreMatches, runInit } from './init.js';
 import {
@@ -380,6 +380,171 @@ describe('runInit', () => {
         }),
       ).rejects.toMatchObject({ code: 'INTROSPECTION_FAILED' });
       expect(fs.read(policyPath(ROOT))).toBeUndefined();
+    });
+  });
+
+  // Found in use: a browser sign-in stopped working after eight hours, and `init` asked nothing
+  // because the key was filled in. The way out was to know the file existed and blank the key.
+  describe('when the provider rejects the credential already stored', () => {
+    const STORED = 'GITHUB_OWNER=acme\nGITHUB_REPO=widgets\nGITHUB_TOKEN=expired\n';
+    const signIn = (token: string) => ({
+      async authorize() {
+        return { token, extras: { X_REFRESH_TOKEN: 'r1' } };
+      },
+    });
+    /** Rejects the token named; records what it was asked with. */
+    function probeRejecting(token: string) {
+      const asked: string[] = [];
+      return {
+        asked,
+        probeFor: (provider: string, env: Record<string, string | undefined>) => ({
+          async probe(capabilities: readonly CredentialCapability[]) {
+            asked.push(`${provider} ${capabilities.join(',')}`);
+            return capabilities.map((capability) => ({
+              capability,
+              status: env.GITHUB_TOKEN === token ? ('rejected' as const) : ('granted' as const),
+            }));
+          },
+        }),
+      };
+    }
+
+    it('says so and offers the browser sign-in, asking for nothing that still works', async () => {
+      const fs = memoryFileSystem({ [credentialsPath(ROOT)]: STORED });
+      const prompter = scriptedPrompter([true, true]);
+      const result = await runInit({
+        root: ROOT,
+        issuesProvider: 'github',
+        fs,
+        // What the CLI passes: the process environment with the file already merged in.
+        env: { GITHUB_OWNER: 'acme', GITHUB_REPO: 'widgets', GITHUB_TOKEN: 'expired' },
+        prompter,
+        introspector: createMemoryIntrospector(githubIntrospectionFixture),
+        deviceAuth: signIn('fresh'),
+        probeFor: probeRejecting('expired').probeFor,
+      });
+      expect(result.written).toBe(true);
+      const saved = fs.read(credentialsPath(ROOT)) as string;
+      expect(saved).toContain('GITHUB_TOKEN=fresh');
+      expect(saved).toContain('X_REFRESH_TOKEN=r1');
+      expect(saved).toContain('GITHUB_OWNER=acme');
+      const notes = prompter.notes.join('\n');
+      expect(notes).toContain('GitHub rejected the stored GITHUB_TOKEN');
+      expect(notes).not.toContain('expired\n');
+    });
+
+    it('introspects with the new token, not the one it started with', async () => {
+      const seen: string[] = [];
+      vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+        const token = (new Headers(init.headers).get('authorization') ?? '').replace('token ', '');
+        seen.push(token);
+        return new Response(
+          JSON.stringify(token === 'fresh' ? [] : { message: 'Bad credentials' }),
+          {
+            status: token === 'fresh' ? 200 : 401,
+            headers: { 'content-type': 'application/json' },
+          },
+        );
+      });
+      try {
+        const fs = memoryFileSystem({ [credentialsPath(ROOT)]: STORED });
+        const result = await runInit({
+          root: ROOT,
+          issuesProvider: 'github',
+          fs,
+          env: { GITHUB_OWNER: 'acme', GITHUB_REPO: 'widgets', GITHUB_TOKEN: 'expired' },
+          prompter: scriptedPrompter([true, true]),
+          deviceAuth: signIn('fresh'),
+        });
+        expect(result.written).toBe(true);
+        expect(seen).toEqual(['expired', 'fresh']);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('notices it on the scm provider too, which introspection never reads', async () => {
+      const fs = memoryFileSystem({
+        [gitConfigPath(ROOT)]: '[remote "origin"]\n\turl = git@github.com:acme/widgets.git\n',
+        [credentialsPath(ROOT)]: `LINEAR_API_KEY=k\nLINEAR_TEAM=ALPHA\n${STORED}`,
+      });
+      const probe = probeRejecting('expired');
+      // confirms: take scm from GitHub? sign in via browser? write policy?
+      await runInit({
+        root: ROOT,
+        issuesProvider: 'linear',
+        fs,
+        env: {},
+        prompter: scriptedPrompter([true, true, true]),
+        introspector: createMemoryIntrospector(scopedIntrospectionFixture),
+        deviceAuth: signIn('fresh'),
+        probeFor: (provider, env) =>
+          provider === 'github' ? probe.probeFor(provider, env) : undefined,
+      });
+      expect(probe.asked).toEqual(['github scm:read']);
+      const saved = fs.read(credentialsPath(ROOT)) as string;
+      expect(saved).toContain('GITHUB_TOKEN=fresh');
+      expect(saved).toContain('LINEAR_API_KEY=k');
+    });
+
+    it('stops when the rejected token comes from the environment, which a saved one cannot beat', async () => {
+      const fs = memoryFileSystem({
+        [credentialsPath(ROOT)]: STORED.replace('expired', 'something-else'),
+      });
+      await expect(
+        runInit({
+          root: ROOT,
+          issuesProvider: 'github',
+          fs,
+          env: { GITHUB_TOKEN: 'expired' },
+          prompter: scriptedPrompter([true, true]),
+          introspector: createMemoryIntrospector(githubIntrospectionFixture),
+          deviceAuth: signIn('fresh'),
+          probeFor: probeRejecting('expired').probeFor,
+        }),
+      ).rejects.toMatchObject({
+        code: 'CREDENTIAL_REJECTED',
+        message: expect.stringContaining('environment'),
+      });
+      expect(fs.read(credentialsPath(ROOT))).toContain('something-else');
+    });
+
+    it('asks nobody on a --force run', async () => {
+      const probe = probeRejecting('expired');
+      const fs = memoryFileSystem({ [credentialsPath(ROOT)]: STORED });
+      await runInit({
+        root: ROOT,
+        issuesProvider: 'github',
+        fs,
+        env: {},
+        force: true,
+        prompter: scriptedPrompter([]),
+        introspector: createMemoryIntrospector(githubIntrospectionFixture),
+        deviceAuth: signIn('fresh'),
+        probeFor: probe.probeFor,
+      });
+      expect(probe.asked).toEqual([]);
+      expect(fs.read(credentialsPath(ROOT))).toContain('GITHUB_TOKEN=expired');
+    });
+
+    it('does not ask for a new token because the check itself could not run', async () => {
+      const fs = memoryFileSystem({ [credentialsPath(ROOT)]: STORED });
+      const result = await runInit({
+        root: ROOT,
+        issuesProvider: 'github',
+        fs,
+        env: {},
+        prompter: scriptedPrompter([true]),
+        introspector: createMemoryIntrospector(githubIntrospectionFixture),
+        deviceAuth: signIn('fresh'),
+        probeFor: () => ({
+          async probe() {
+            throw new Error('ENOTFOUND api.github.com');
+          },
+        }),
+      });
+      expect(result.written).toBe(true);
+      expect(fs.read(credentialsPath(ROOT))).toContain('GITHUB_TOKEN=expired');
     });
   });
 

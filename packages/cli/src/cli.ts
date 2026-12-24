@@ -165,6 +165,10 @@ async function cmdDoctor(flags: Record<string, string>, ports: CliPorts): Promis
   const denied = report.credentials.filter((f) => f.status === 'denied');
   const unknown = report.credentials.filter((f) => f.status === 'unknown');
   const errored = report.credentials.filter((f) => f.status === 'error');
+  // One line per provider, not per capability: a credential is rejected as a whole.
+  const rejected = new Map(
+    report.credentials.filter((f) => f.status === 'rejected').map((f) => [f.provider, f]),
+  );
 
   if (report.ok) {
     ports.out(`OK — ${report.checks} reference(s) checked for '${report.provider}', no drift.`);
@@ -174,6 +178,9 @@ async function cmdDoctor(flags: Record<string, string>, ports: CliPorts): Promis
     if (report.drift.length > 0) {
       ports.err(`Drift detected for '${report.provider}' (${report.drift.length}):`);
       for (const item of report.drift) ports.err(`  - ${item}`);
+    }
+    for (const f of rejected.values()) {
+      ports.err(f.detail ?? `Provider '${f.provider}' rejected the credential.`);
     }
     if (denied.length > 0) {
       ports.err(`Credential cannot do what the bound ports require (${denied.length}):`);

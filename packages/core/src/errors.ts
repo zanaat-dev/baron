@@ -64,6 +64,26 @@ export class CredentialPermissionError extends BaronError {
   }
 }
 
+/**
+ * Thrown when the provider does not accept the credential at all: it has expired, been revoked, or
+ * was never valid. Distinct from {@link CredentialPermissionError}, where the credential is fine and
+ * a permission is missing, because the remedies differ. Providers say only that it is bad ("Bad
+ * credentials"), which names neither the thing to replace nor the command that replaces it.
+ */
+export class CredentialRejectedError extends BaronError {
+  constructor(
+    readonly provider: string,
+    readonly providerMessage: string,
+  ) {
+    super(
+      `Provider '${provider}' rejected the credential: it has expired, been revoked, or was never ` +
+        'valid. Run `baron init` to sign in again or enter a new one; if it comes from an ' +
+        `environment variable, replace it there. (${provider} said: ${providerMessage})`,
+      'CREDENTIAL_REJECTED',
+    );
+  }
+}
+
 /** Thrown when a workflow role has no native mapping for the active provider. */
 export class RoleMappingError extends BaronError {
   constructor(

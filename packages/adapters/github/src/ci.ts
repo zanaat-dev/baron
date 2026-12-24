@@ -98,8 +98,8 @@ function toNativeRun(r: GhRun): NativeRun {
  * a zip archive on GitHub, so `fetchLogs` tails the last job's plain-text log instead.
  */
 export function createGithubCiTransport(options: GithubTransportOptions): CiTransport {
-  const { owner, repo, token } = options;
-  const octokit = createGithubOctokit(token, 'ci');
+  const { owner, repo, token, replacementToken } = options;
+  const octokit = createGithubOctokit(token, 'ci', replacementToken);
 
   return {
     async listPipelines(query: PipelineQuery): Promise<readonly Pipeline[]> {

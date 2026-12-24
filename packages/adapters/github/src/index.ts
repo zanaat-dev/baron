@@ -105,7 +105,12 @@ export {
   type DeviceCodePrompt,
   createGithubDeviceAuth,
 } from './device-auth.js';
-export { GITHUB_API_VERSION, acceptedPermission, createGithubOctokit } from './octokit.js';
+export {
+  GITHUB_API_VERSION,
+  type ReplacementToken,
+  acceptedPermission,
+  createGithubOctokit,
+} from './octokit.js';
 export {
   createGithubScmTransport,
   defineGithubScmAdapter,

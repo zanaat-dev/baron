@@ -161,6 +161,20 @@ describe('runDoctor', () => {
 
   // The bug this suite exists to prevent: a policy that matches the provider perfectly, reported as
   // OK, one command before the first write fails on a permission the credential never had.
+  it('fails when the provider rejects the credential, rather than calling it unverified', async () => {
+    // A dead token used to come back as `unknown`, so doctor led with OK on an install that could
+    // not make a single call.
+    const fs = await seededFs('github', githubIntrospectionFixture);
+    const report = await runDoctor({
+      root: ROOT,
+      fs,
+      introspector: createMemoryIntrospector(githubIntrospectionFixture),
+      probeFor: probeAnswering('rejected'),
+    });
+    expect(report.drift).toEqual([]);
+    expect(report.ok).toBe(false);
+  });
+
   it('fails when the credential cannot do what a bound port requires', async () => {
     const fs = await seededFs('github', githubIntrospectionFixture);
     const report = await runDoctor({

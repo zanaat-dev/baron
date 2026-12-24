@@ -22,6 +22,8 @@ One-command setup. In order, `init`:
    `.baron/credentials`) is collected: GitHub `owner`/`repo` are auto-detected from the git `origin`
    remote, and the rest are prompted — tokens/PATs entered **hidden**. The values are written to
    `.baron/credentials` and the file is gitignored. A blank required key fails with `CREDENTIALS_MISSING`.
+   A stored GitHub token that GitHub no longer accepts is asked for again, browser sign-in included;
+   one set in your environment has to be replaced there, because the environment wins over the file.
 2. **Introspects** the provider, **proposes** a role/type/gap mapping, and asks you to confirm.
 3. **Writes `.baron/policy.json`**, binding the provider to both `issues` **and** `scm` (when it has
    an scm adapter — both P0 providers do), so the branch/PR flow works without hand-editing.
@@ -53,8 +55,9 @@ cleanly onto a provider says nothing about whether your token may write to it.
 
 Exit `0` = nothing wrong: no drift, nothing the credential is refused, and any capability that could
 not be checked is printed rather than assumed. Exit `1` = drift, a **denied** capability (the
-provider refused — the message names the permission to grant), or a probe that **broke** (the check
-itself failed, so nothing was verified).
+provider refused — the message names the permission to grant), a credential the provider **rejected**
+(expired, revoked or never valid: run `baron init`), or a probe that **broke** (the check itself
+failed, so nothing was verified).
 
 The last two are separated on purpose. A provider with no probe at all is a limitation, prints under
 *Unconfirmed*, and stays green — an Azure install is correctly configured and must not be called
