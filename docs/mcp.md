@@ -26,7 +26,9 @@ because the file is gitignored, takes effect on the next call without a restart.
 
 A GitHub token that has expired or been revoked is refused with `CREDENTIAL_REJECTED`, which says to
 run `baron init`. The running server picks the new token up by itself: when GitHub rejects the one it
-holds, it reads `.baron/credentials` once more and repeats that request if the token there differs.
+holds, it reads `.baron/credentials` once more and repeats that request if the token there differs. A
+[browser sign-in](./configuration.md) is renewed before it expires, by whichever process needs it
+first.
 Tokens for other providers are read when the server starts, so replacing one still needs a restart.
 
 ## Tools

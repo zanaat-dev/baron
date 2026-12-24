@@ -61,12 +61,12 @@ describe('a token GitHub rejects', () => {
   });
 
   it('is exchanged once for the stored one, which later requests then use from the start', async () => {
-    const replacementToken = vi.fn(() => 'fresh');
-    const transport = createGithubTransport({ ...repo, token: 'expired', replacementToken });
+    const replaceToken = vi.fn(async () => ({ token: 'fresh' }));
+    const transport = createGithubTransport({ ...repo, token: 'expired', replaceToken });
     await expect(transport.getIssue('7')).resolves.toMatchObject({ key: '#7' });
     await transport.getIssue('7');
     expect(sent.map((s) => s.token)).toEqual(['expired', 'fresh', 'fresh']);
-    expect(replacementToken).toHaveBeenCalledTimes(1);
+    expect(replaceToken).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -77,7 +77,7 @@ describe('a token GitHub rejects', () => {
     const transport = createGithubTransport({
       ...repo,
       token: 'expired',
-      replacementToken: () => stored,
+      replaceToken: async () => (stored === undefined ? undefined : { token: stored }),
     });
     await expect(transport.getIssue('7')).rejects.toBeInstanceOf(CredentialRejectedError);
     expect(sent).toHaveLength(1);
@@ -87,7 +87,7 @@ describe('a token GitHub rejects', () => {
     const transport = createGithubTransport({
       ...repo,
       token: 'expired',
-      replacementToken: () => 'also-expired',
+      replaceToken: async () => ({ token: 'also-expired' }),
     });
     await expect(transport.getIssue('7')).rejects.toBeInstanceOf(CredentialRejectedError);
     expect(sent.map((s) => s.token)).toEqual(['expired', 'also-expired']);
@@ -106,7 +106,7 @@ describe('a token GitHub rejects', () => {
     const transport = createGithubTransport({
       ...repo,
       token: 'old',
-      replacementToken: () => 'fresh',
+      replaceToken: async () => ({ token: 'fresh' }),
     });
     await transport.applyTarget('7', { label: 'in-progress' });
     expect(sent.map((s) => `${s.method} ${s.token}`)).toEqual([
@@ -122,11 +122,39 @@ describe('a token GitHub rejects', () => {
     const transport = createGithubTransport({
       ...repo,
       token: 'expired',
-      replacementToken: () => store.token,
+      replaceToken: async () => (store.token === undefined ? undefined : { token: store.token }),
     });
     await expect(transport.currentUser?.()).rejects.toBeInstanceOf(CredentialRejectedError);
     store.token = 'fresh';
     await expect(transport.currentUser?.()).resolves.toBe('owner-of-fresh');
+  });
+});
+
+describe('a token that is about to expire', () => {
+  const expired = { token: 'expired', expiresAt: '2026-01-01T00:00:00.000Z' };
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+
+  it('is replaced before the request, so nothing is sent only to be refused', async () => {
+    const replaceToken = vi.fn(async () => ({ token: 'fresh', expiresAt: later }));
+    const transport = createGithubTransport({ ...repo, ...expired, replaceToken });
+    await transport.getIssue('7');
+    await transport.getIssue('7');
+    expect(sent.map((s) => s.token)).toEqual(['fresh', 'fresh']);
+    expect(replaceToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('is still used when it could not be replaced and GitHub accepts it', async () => {
+    accepted = new Set(['expired']);
+    const replaceToken = vi.fn(async () => Promise.reject(new Error('no network')));
+    const transport = createGithubTransport({ ...repo, ...expired, replaceToken });
+    await expect(transport.getIssue('7')).resolves.toMatchObject({ key: '#7' });
+  });
+
+  it('fails with why it could not be replaced, which says more than the refusal, asked once', async () => {
+    const replaceToken = vi.fn(async () => Promise.reject(new Error('no network')));
+    const transport = createGithubTransport({ ...repo, ...expired, replaceToken });
+    await expect(transport.getIssue('7')).rejects.toThrow('no network');
+    expect(replaceToken).toHaveBeenCalledTimes(1);
   });
 });
 

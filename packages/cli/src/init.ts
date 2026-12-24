@@ -22,6 +22,7 @@ import {
   mergeCredentials,
   parseCredentials,
 } from '@zanaat/baron-providers';
+import { credentialsStore } from './credentials.js';
 import { openInBrowser } from './open-browser.js';
 import {
   BARON_DIR,
@@ -235,7 +236,24 @@ function writeCredentialsFile(
   // Emit the required keys in order first, then any extras already in the file, so the layout is stable.
   const keys = [...orderedKeys, ...Object.keys(values).filter((k) => !orderedKeys.includes(k))];
   const body = keys.map((k) => `${k}=${values[k] ?? ''}`).join('\n');
-  fs.write(credentialsPath(root), `${header}${body}\n`);
+  credentialsStore(fs, root).write(`${header}${body}\n`);
+}
+
+function without<T>(values: Readonly<Record<string, T>>, keys: readonly string[]) {
+  return Object.fromEntries(Object.entries(values).filter(([key]) => !keys.includes(key)));
+}
+
+/**
+ * The keys an earlier browser sign-in left beside a token that `gathered` replaces. They renew that
+ * token and no other: kept beside a pasted one, they would swap it for the sign-in it replaced.
+ */
+function signInKeysReplacedBy(
+  gathered: Readonly<Record<string, string>>,
+  ownerOf: (key: string) => ProviderDescriptor | undefined,
+): string[] {
+  return Object.keys(gathered)
+    .filter((key) => SECRET_KEY.test(key))
+    .flatMap((key) => ownerOf(key)?.signInKeys ?? []);
 }
 
 /**
@@ -308,10 +326,9 @@ async function ensureCredentials(
     if (!ownerOf.has(key)) ownerOf.set(key, scmDescriptor as ProviderDescriptor);
   }
   const required = [...ownerOf.keys()];
-  const existing = mergeCredentials(env, fs.read(credentialsPath(root)));
-  const fileValues: Record<string, string> = {
-    ...parseCredentials(fs.read(credentialsPath(root)) ?? ''),
-  };
+  const store = credentialsStore(fs, root);
+  const stored = (): Record<string, string> => parseCredentials(store.read() ?? '');
+  const existing = mergeCredentials(env, store.read());
   // Replacing a credential means asking for one, so a run nobody can answer does not look: the
   // introspection that follows fails with the provider's rejection instead.
   const rejected = nonInteractive
@@ -319,7 +336,7 @@ async function ensureCredentials(
     : await rejectedSecrets(ownerOf, descriptor, existing, probeFor);
   // A value the file does not hold came from the environment, and the environment wins over the
   // file: a new token saved beside it would never be used.
-  const fromEnvironment = rejected.filter((key) => fileValues[key] !== existing[key]);
+  const fromEnvironment = rejected.filter((key) => stored()[key] !== existing[key]);
   if (fromEnvironment.length > 0) {
     throw new BaronError(
       `${fromEnvironment.join(', ')} is set in your environment, and the provider rejects it: it has expired, been revoked, or was never valid. ` +
@@ -337,9 +354,9 @@ async function ensureCredentials(
     );
   }
 
-  prompter.note(
-    `\nSetting up credentials → ${CREDENTIALS_IGNORE_ENTRY} (gitignored, never committed).`,
-  );
+  // In a git worktree this can be the main checkout's file, which is worth saying by its path.
+  const file = store.location === credentialsPath(root) ? CREDENTIALS_IGNORE_ENTRY : store.location;
+  prompter.note(`\nSetting up credentials → ${file} (gitignored, never committed).`);
   // Show the provider's token guidance (where to get it, which permissions) — but only when a value
   // must actually be typed, so an all-autodetected run stays quiet.
   const typed = missing.filter((key) => detected[key] === undefined);
@@ -392,15 +409,16 @@ async function ensureCredentials(
     }
   }
 
+  const gathered: Record<string, string> = {};
   for (const key of missing) {
     const auto = detected[key];
     if (auto !== undefined) {
       prompter.note(`  ${key} = ${auto}  (detected from your git remote)`);
-      fileValues[key] = auto;
+      gathered[key] = auto;
       continue;
     }
     if (key === tokenKey && authorized !== undefined) {
-      fileValues[key] = authorized.token;
+      gathered[key] = authorized.token;
       continue;
     }
     const secret = SECRET_KEY.test(key);
@@ -408,27 +426,30 @@ async function ensureCredentials(
       `  ${key}${secret ? ' (paste the token — input hidden)' : ''}:`,
       { secret },
     );
-    fileValues[key] = answer.trim();
+    gathered[key] = answer.trim();
   }
 
   // What the sign-in handed over beside the token — a refresh token, its expiry, the client id
   // that renews it — is stored under the keys the provider chose, without this code knowing what
   // they mean. The provider that wrote them is the one that reads them.
-  if (authorized?.extras !== undefined) Object.assign(fileValues, authorized.extras);
+  Object.assign(gathered, authorized?.extras);
+  const outdated = signInKeysReplacedBy(gathered, (key) => ownerOf.get(key));
 
   // The .baron dir may not exist yet on a fresh project — create it before writing the credentials
   // file (the policy write later does its own mkdirp, but that runs after this).
   fs.mkdirp(`${root}/${BARON_DIR}`);
-  writeCredentialsFile(fs, root, descriptor, fileValues, required);
+  // Over the file as it is now, not as it was before the questions: a running server may have
+  // renewed another provider's sign-in while someone was answering them.
+  const values = { ...without(stored(), outdated), ...gathered };
+  writeCredentialsFile(fs, root, descriptor, values, required);
   ensureGitignored(fs, root);
-  prompter.note(`Saved ${CREDENTIALS_IGNORE_ENTRY} (gitignored — your token is not committed).`);
+  prompter.note(`Saved ${file} (gitignored — your token is not committed).`);
 
   // `env` may already hold the file's earlier values, and it wins in the merge, so what was just
-  // replaced is laid over the top.
+  // gathered is laid over the top.
   const effective: Env = {
-    ...mergeCredentials(env, fs.read(credentialsPath(root))),
-    ...Object.fromEntries(rejected.map((key) => [key, fileValues[key]])),
-    ...authorized?.extras,
+    ...without(mergeCredentials(env, store.read()), outdated),
+    ...gathered,
   };
   const stillMissing = required.filter((key) => {
     const v = effective[key];
@@ -483,7 +504,7 @@ async function recoverIntrospection(
   // Every key of the failing provider, current value shown for the ones that are not secret so a
   // typo is visible; an empty answer keeps what is there. Re-entered values win over the
   // environment for the retry — the whole point is to replace what just failed.
-  const file = parseCredentials(options.fs.read(credentialsPath(options.root)) ?? '');
+  const store = credentialsStore(options.fs, options.root);
   const reentered: Record<string, string> = {};
   for (const key of keys) {
     const secret = SECRET_KEY.test(key);
@@ -497,12 +518,13 @@ async function recoverIntrospection(
     ).trim();
     if (answer.length > 0) reentered[key] = answer;
   }
-  const values = { ...file, ...reentered };
+  const outdated = signInKeysReplacedBy(reentered, () => descriptor);
+  const values = { ...without(parseCredentials(store.read() ?? ''), outdated), ...reentered };
   options.fs.mkdirp(`${options.root}/${BARON_DIR}`);
   writeCredentialsFile(options.fs, options.root, descriptor, values, Object.keys(values));
   options.prompter.note(`Saved ${CREDENTIALS_IGNORE_ENTRY}.`);
 
-  const retryEnv: Env = { ...env, ...reentered };
+  const retryEnv: Env = { ...without(env, outdated), ...reentered };
   try {
     return await introspectorFor(retryEnv).introspect();
   } catch (retryError) {

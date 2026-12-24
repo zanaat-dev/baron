@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type CliPorts, runCli } from './cli.js';
 import { memoryFileSystem, scriptedAsker, scriptedPrompter } from './fakes.js';
-import { policyPath } from './paths.js';
+import { credentialsPath, policyPath } from './paths.js';
 
 function harness(seed: Record<string, string> = {}) {
   const out: string[] = [];
@@ -64,6 +64,40 @@ describe('runCli', () => {
     const { ports, err } = harness();
     expect(await runCli(['init', '--provider', 'asana'], ports)).toBe(1);
     expect(err.join('\n')).toContain('UNKNOWN_PROVIDER');
+  });
+
+  it('renews an expired sign-in before doctor judges it, instead of calling it rejected', async () => {
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      if (String(input).endsWith('/login/oauth/access_token')) {
+        return Response.json({ access_token: 'gho_1', refresh_token: 'ghr_1', expires_in: 28_800 });
+      }
+      const token = (new Headers(init.headers).get('authorization') ?? '').replace('token ', '');
+      seen.push(token);
+      return Response.json(token === 'gho_1' ? [] : { message: 'Bad credentials' }, {
+        status: token === 'gho_1' ? 200 : 401,
+      });
+    });
+    try {
+      const policy = {
+        version: 1,
+        providers: { issues: 'github' },
+        roleMap: { github: { stateKey: 'label', states: { done: { state: 'closed' } } } },
+        typeMap: { github: { task: 'issue' } },
+      };
+      const { ports, err } = harness({
+        [policyPath('/repo')]: JSON.stringify(policy),
+        [credentialsPath('/repo')]:
+          'GITHUB_OWNER=o\nGITHUB_REPO=r\nGITHUB_TOKEN=gho_0\nGITHUB_REFRESH_TOKEN=ghr_0\nGITHUB_TOKEN_EXPIRES_AT=2026-01-01T00:00:00.000Z\nGITHUB_OAUTH_CLIENT_ID=app\n',
+      });
+      ports.fs.mkdirp('/repo/.baron');
+      expect(await runCli(['doctor', '--root', '/repo'], ports)).toBe(0);
+      expect(err.join('\n')).not.toContain('rejected');
+      expect(new Set(seen)).toEqual(new Set(['gho_1']));
+      expect(ports.fs.read(credentialsPath('/repo'))).toContain('GITHUB_REFRESH_TOKEN=ghr_1');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('doctor exits 1 with an actionable error when no policy exists', async () => {

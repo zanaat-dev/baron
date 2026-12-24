@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createCredentialsFileStore } from '@zanaat/baron-providers';
 import type { FileSystem } from './ports.js';
 
 /** The real, Node-backed {@link FileSystem}. Kept dependency-free; UTF-8 throughout. */
@@ -15,4 +16,5 @@ export const nodeFileSystem: FileSystem = {
   mkdirp(path) {
     mkdirSync(path, { recursive: true });
   },
+  credentialsStore: createCredentialsFileStore,
 };

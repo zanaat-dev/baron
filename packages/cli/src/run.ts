@@ -1,12 +1,6 @@
 import { BaronError, parsePolicyJson } from '@zanaat/baron-core';
 import { createLocalKnowledgeLoop } from '@zanaat/baron-knowledge-loop';
-import {
-  type Env,
-  buildPorts,
-  credentialsPath,
-  knowledgeDir,
-  upsertCredentials,
-} from '@zanaat/baron-providers';
+import { type Env, buildPorts, knowledgeDir } from '@zanaat/baron-providers';
 import {
   RUN_NOT_FOUND,
   type RecipeAsker,
@@ -19,6 +13,7 @@ import {
   resolveRecipeByName,
   runRecipe,
 } from '@zanaat/baron-recipes';
+import { loadCredentials } from './credentials.js';
 import { policyPath } from './paths.js';
 import type { FileSystem } from './ports.js';
 
@@ -31,6 +26,7 @@ export interface RunRecipeFileOptions {
   readonly recipePath?: string | undefined;
   readonly fs: FileSystem;
   readonly asker: RecipeAsker;
+  /** The process environment; the project's credentials file is read beneath it. */
   readonly env: Env;
   /** Pre-seed recipe context (skips the matching `ask` steps). */
   readonly inputs?: RecipeContext;
@@ -102,16 +98,11 @@ export async function runRecipeFile(options: RunRecipeFileOptions): Promise<RunR
       'POLICY_NOT_FOUND',
     );
   }
+  // Through the CLI's own file system, so a test sees the write and a renewed token lands in the
+  // same credentials file the recipe's env was read from.
+  const { env, hooks } = await loadCredentials(options.fs, options.root, options.env);
   const ports = {
-    ...buildPorts(parsePolicyJson(policyRaw), options.env, undefined, {
-      credentialsLocation: credentialsPath(options.root),
-      // Through the CLI's own file system, so a test sees the write and a rotated token lands in
-      // the same credentials file the recipe's env was read from.
-      persistCredentials: (patch) => {
-        const path = credentialsPath(options.root);
-        options.fs.write(path, upsertCredentials(options.fs.read(path) ?? '', patch));
-      },
-    }),
+    ...buildPorts(parsePolicyJson(policyRaw), env, undefined, hooks),
     knowledge: createLocalKnowledgeLoop(knowledgeDir(options.root)),
   };
 

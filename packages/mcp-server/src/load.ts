@@ -5,11 +5,10 @@ import {
   type Env,
   buildPorts,
   createCredentialsFileHooks,
-  credentialsPath,
   executeNativeRequest,
   knowledgeDir,
-  mergeCredentials,
   policyPath,
+  withRenewedCredentials,
 } from '@zanaat/baron-providers';
 import { createFileRunJournal, createRecipeService } from '@zanaat/baron-recipes';
 import type { McpPorts, NativeAccess } from './tools.js';
@@ -34,17 +33,17 @@ export function loadPorts(root: string, env: Env): McpPorts {
     );
   }
 
-  const effectiveEnv = mergeCredentials(env, readIfPresent(credentialsPath(root)));
   // Rotated tokens go back into this project's credentials file, or a browser sign-in whose
   // refresh token rotates on use would be good for exactly one server process. A port missing a
   // key reads the file again on each call, so writing it after start needs no restart.
   const hooks = createCredentialsFileHooks(root, env);
+  const credentials = (): Env => hooks.reloadCredentials?.() ?? env;
   const policy = parsePolicyJson(raw);
   // The escape hatch reaches only providers this policy actually binds — never an arbitrary one.
   const boundProviders = new Set(
     Object.values(policy.providers).filter((p): p is string => typeof p === 'string'),
   );
-  const nativeAccess: NativeAccess = (provider, request) => {
+  const nativeAccess: NativeAccess = async (provider, request) => {
     if (!boundProviders.has(provider)) {
       throw new BaronError(
         `Provider '${provider}' is not bound in this policy; the escape hatch only reaches bound providers.`,
@@ -52,9 +51,13 @@ export function loadPorts(root: string, env: Env): McpPorts {
       );
     }
     // Read now rather than at start, for the same reason the ports read again.
-    return executeNativeRequest(provider, hooks.reloadCredentials?.() ?? effectiveEnv, request);
+    return executeNativeRequest(
+      provider,
+      await withRenewedCredentials(credentials(), hooks),
+      request,
+    );
   };
-  const bound = buildPorts(policy, effectiveEnv, undefined, hooks);
+  const bound = buildPorts(policy, credentials(), undefined, hooks);
   const knowledge = createLocalKnowledgeLoop(knowledgeDir(root));
   // The recipe runner drives the SAME bound ports the agent uses, deterministically (the engine
   // enforces order/rules); built-ins resolve by name, project recipes from <root>/.baron/recipes.

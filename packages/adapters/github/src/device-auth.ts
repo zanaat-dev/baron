@@ -4,6 +4,12 @@ import {
   type DeviceAuth,
   type DeviceCodePrompt,
 } from '@zanaat/baron-core';
+import {
+  GITHUB_TOKEN_URL,
+  type GithubTokenResponse,
+  OFFLINE_ACCESS_SCOPE,
+  signInExtras,
+} from './oauth.js';
 
 // The contract moved to the core once a second provider (Linear, with a local callback) needed
 // it; re-exported here so existing imports keep resolving.
@@ -47,7 +53,6 @@ export interface GithubDeviceAuthOptions {
 export const BARON_GITHUB_CLIENT_ID = 'Ov23liWMo83LU7TGifWW';
 
 const DEVICE_CODE_URL = 'https://github.com/login/device/code';
-const TOKEN_URL = 'https://github.com/login/oauth/access_token';
 const DEFAULT_SCOPE = 'repo';
 /** GitHub's floor when it does not say; it asks for a longer one via `slow_down`. */
 const DEFAULT_INTERVAL_SECONDS = 5;
@@ -65,10 +70,16 @@ interface DeviceCodeResponse {
   error_description?: string;
 }
 
-interface TokenResponse {
-  access_token?: string;
-  error?: string;
-  error_description?: string;
+/**
+ * Always ask for a token that expires: Baron renews it, so the person sees no difference, and one
+ * that leaks is useless within hours. The app itself is not set to issue only those, because
+ * versions before 0.46.0 cannot renew one and would be signed out every eight hours.
+ */
+function withOfflineAccess(scope: string): string {
+  const scopes = scope.split(/[\s,]+/).filter((s) => s.length > 0);
+  return scopes.includes(OFFLINE_ACCESS_SCOPE)
+    ? scope
+    : [...scopes, OFFLINE_ACCESS_SCOPE].join(' ');
 }
 
 /**
@@ -93,7 +104,7 @@ export function createGithubDeviceAuth(options: GithubDeviceAuthOptions): Device
     async authorize(onPrompt): Promise<AuthorizedCredential> {
       const started = await post<DeviceCodeResponse>(DEVICE_CODE_URL, {
         client_id: options.clientId,
-        scope: options.scope ?? DEFAULT_SCOPE,
+        scope: withOfflineAccess(options.scope ?? DEFAULT_SCOPE),
       });
       if (started.device_code === undefined || started.user_code === undefined) {
         throw new BaronError(
@@ -119,14 +130,17 @@ export function createGithubDeviceAuth(options: GithubDeviceAuthOptions): Device
 
       while (Date.now() < deadline) {
         await sleep(intervalMs);
-        const token = await post<TokenResponse>(TOKEN_URL, {
+        const token = await post<GithubTokenResponse>(GITHUB_TOKEN_URL, {
           client_id: options.clientId,
           device_code: started.device_code,
           grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
         });
         if (typeof token.access_token === 'string' && token.access_token.length > 0) {
-          // A GitHub OAuth-app token stands on its own: nothing to refresh, nothing to keep beside it.
-          return { token: token.access_token };
+          const extras = signInExtras(token, options.clientId);
+          return {
+            token: token.access_token,
+            ...(Object.keys(extras).length > 0 ? { extras } : {}),
+          };
         }
         if (token.error === 'authorization_pending') continue;
         if (token.error === 'slow_down') {

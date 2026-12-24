@@ -11,18 +11,20 @@ import {
 } from '@zanaat/baron-core';
 import type { Octokit } from 'octokit';
 import { createLoginResolver } from './login.js';
-import { type ReplacementToken, createGithubOctokit } from './octokit.js';
+import { type ReplaceToken, createGithubOctokit } from './octokit.js';
 
 export interface GithubTransportOptions {
   readonly owner: string;
   readonly repo: string;
   /** Fine-grained PAT or token. Read from env / secret-manager by the caller; never committed. */
   readonly token: string;
+  /** ISO time `token` stops working, when it came from a sign-in that says so. */
+  readonly expiresAt?: string | undefined;
   /**
-   * Where a newer token comes from when GitHub rejects `token` while the process runs. Absent when
-   * the caller has nowhere to look, and then a rejection is final.
+   * Where a newer token comes from when `token` expires or GitHub rejects it while the process runs.
+   * Absent when the caller has nowhere to look, and then a rejection is final.
    */
-  readonly replacementToken?: ReplacementToken | undefined;
+  readonly replaceToken?: ReplaceToken | undefined;
   /**
    * Integration branch to fork from and target PRs at when omitted; defaults to the repo default
    * branch. Only the scm transport reads it (the issues transport ignores it).
@@ -75,8 +77,8 @@ function labelNames(labels: IssueResponse['labels']): string[] {
  * resolution).
  */
 export function createGithubTransport(options: GithubTransportOptions): IssuesTransport {
-  const { owner, repo, token, replacementToken } = options;
-  const octokit = createGithubOctokit(token, 'issues', replacementToken);
+  const { owner, repo, replaceToken } = options;
+  const octokit = createGithubOctokit(options, 'issues', replaceToken);
   const resolveAssignee = createLoginResolver(octokit);
 
   const toNative = (data: IssueResponse, discriminator?: string): NativeIssue => ({

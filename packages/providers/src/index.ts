@@ -17,6 +17,8 @@ import {
   BARON_GITHUB_CLIENT_ID,
   type DeviceAuth,
   GITHUB_PROVIDER,
+  GITHUB_SIGN_IN_KEYS,
+  type GithubSignInStore,
   type GithubTransportOptions,
   createGithubCiTransport,
   createGithubCredentialProbe,
@@ -32,6 +34,9 @@ import {
   githubDeployStatusMaps,
   githubManifest,
   githubScmManifest,
+  githubTokenIn,
+  isExpiring,
+  replaceGithubToken,
 } from '@zanaat/baron-adapter-github';
 import {
   JIRA_PROVIDER,
@@ -109,6 +114,7 @@ import {
 export * from './paths.js';
 export * from './credentials.js';
 export * from './credentials-file.js';
+export { CREDENTIALS_BUSY, CREDENTIALS_NOT_WRITABLE } from './file-lock.js';
 export * from './credential-gate.js';
 export * from './native.js';
 
@@ -134,6 +140,19 @@ export interface TransportHooks {
    * worktree has none, a sign-in can expire) is picked up without a restart.
    */
   readonly reloadCredentials?: (() => Env) | undefined;
+  /**
+   * Change stored credentials as one step that no other process sharing them can interleave with.
+   * `change` gets what is stored at that moment, without the environment, and returns the keys to
+   * write, or undefined for none; the credentials in effect afterwards come back. For a renewal that
+   * spends a single-use token: doing it twice loses the sign-in.
+   */
+  readonly updateCredentials?:
+    | ((
+        change: (
+          stored: Readonly<Record<string, string>>,
+        ) => Promise<Readonly<Record<string, string>> | undefined>,
+      ) => Promise<Env>)
+    | undefined;
   /** Where those credentials live, named in the error that says one is missing. */
   readonly credentialsLocation?: string | undefined;
 }
@@ -179,6 +198,13 @@ export interface ProviderDescriptor {
    * and is what every install did, but discovers each permission mistake by failing.
    */
   createDeviceAuth?(env: Env): DeviceAuth | undefined;
+  /** Keys a browser sign-in stores beside the token; they belong to it and go when it is replaced. */
+  readonly signInKeys?: readonly string[];
+  /**
+   * `env` with a browser-issued token that is about to expire renewed, for callers that build
+   * something without {@link TransportHooks}: a transport given the hooks does this by itself.
+   */
+  renewCredentials?(env: Env, hooks: TransportHooks): Promise<Env>;
   // scm port
   readonly scmManifest?: ScmManifest;
   /** Env keys for the scm transport (Azure adds AZURE_DEVOPS_REPO over the issues keys). */
@@ -202,20 +228,31 @@ export interface ProviderDescriptor {
   readonly nativeHttp?: NativeHttp;
 }
 
+/** The installation's credentials as the GitHub sign-in renews them, when they can be read again. */
+function githubSignInStore(hooks: TransportHooks | undefined): GithubSignInStore | undefined {
+  const read = hooks?.reloadCredentials;
+  if (read === undefined) return undefined;
+  const update = hooks?.updateCredentials;
+  // Nowhere to write a renewed pair: leave the refresh token unspent.
+  return { read, update: update ?? (async () => read()) };
+}
+
 /**
- * The repository and token every GitHub transport is built from. With hooks that can read the
- * credentials again, a token GitHub rejects is exchanged for the one stored now, if it differs.
+ * The repository and token every GitHub transport is built from. Where the credentials can be read
+ * again, a token that is expiring or rejected is exchanged for the stored or renewed one.
  */
 function githubConnection(
   env: Env,
   hooks?: TransportHooks,
-): Pick<GithubTransportOptions, 'owner' | 'repo' | 'token' | 'replacementToken'> {
-  const reload = hooks?.reloadCredentials;
+): Pick<GithubTransportOptions, 'owner' | 'repo' | 'token' | 'expiresAt' | 'replaceToken'> {
+  const store = githubSignInStore(hooks);
   return {
     owner: env.GITHUB_OWNER ?? '',
     repo: env.GITHUB_REPO ?? '',
-    token: env.GITHUB_TOKEN ?? '',
-    ...(reload !== undefined ? { replacementToken: () => reload().GITHUB_TOKEN } : {}),
+    ...githubTokenIn(env),
+    ...(store !== undefined
+      ? { replaceToken: (used: string) => replaceGithubToken(store, used) }
+      : {}),
   };
 }
 
@@ -291,6 +328,7 @@ const DESCRIPTORS: Record<string, ProviderDescriptor> = {
     manifest: linearManifest,
     credentialEnvKeys: ['LINEAR_API_KEY', 'LINEAR_TEAM'],
     linkMap: exampleLinearLinkMap,
+    signInKeys: [LINEAR_REFRESH_TOKEN_KEY, LINEAR_TOKEN_EXPIRES_AT_KEY, LINEAR_OAUTH_CLIENT_ID_KEY],
     createTransport(env, hooks) {
       // A refresh token beside the key means the key is a browser-issued access token: sent as
       // Bearer, renewed before it expires, and the rotated pair written back through the hook.
@@ -445,6 +483,13 @@ const DESCRIPTORS: Record<string, ProviderDescriptor> = {
         token: env.GITHUB_TOKEN ?? '',
       });
     },
+    signInKeys: GITHUB_SIGN_IN_KEYS,
+    async renewCredentials(env, hooks) {
+      const { token, expiresAt } = githubTokenIn(env);
+      const store = githubSignInStore(hooks);
+      if (store === undefined || !isExpiring(expiresAt)) return env;
+      return (await replaceGithubToken(store, token)) === undefined ? env : store.read();
+    },
     createDeviceAuth(env) {
       // Defaults to Baron's own app so the flow is offered out of the box — an id nobody ships is a
       // feature nobody gets. Set BARON_GITHUB_CLIENT_ID to use a different app, or to empty to opt
@@ -519,6 +564,24 @@ const DESCRIPTORS: Record<string, ProviderDescriptor> = {
 export { AZURE_DEVOPS_PROVIDER, GITHUB_PROVIDER, LINEAR_PROVIDER, SLACK_PROVIDER };
 
 export const KNOWN_PROVIDERS = Object.keys(DESCRIPTORS);
+
+/**
+ * `env` with every stored browser sign-in that is about to expire renewed first. For one-shot work
+ * that builds its clients straight from an environment (doctor, init, the escape hatch) and would
+ * otherwise report an expired sign-in Baron can renew as a rejected one.
+ */
+export async function withRenewedCredentials(env: Env, hooks: TransportHooks): Promise<Env> {
+  let current = env;
+  for (const descriptor of Object.values(DESCRIPTORS)) {
+    try {
+      current = (await descriptor.renewCredentials?.(current, hooks)) ?? current;
+    } catch {
+      // Not the place to fail: this provider may not even be used. If it is, its own first request
+      // meets the same expired token and reports it.
+    }
+  }
+  return current;
+}
 
 export function getProviderDescriptor(id: string): ProviderDescriptor {
   const descriptor = DESCRIPTORS[id];

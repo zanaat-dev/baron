@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BaronError, type BaronPolicyFile, serializePolicy } from '@zanaat/baron-core';
 import { CREDENTIALS_MISSING, credentialsPath, policyPath } from '@zanaat/baron-providers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadPorts } from './load.js';
 
 const githubPolicy: BaronPolicyFile = {
@@ -68,6 +68,32 @@ describe('loadPorts', () => {
       const second = await refusal(() => ports.scm?.prStatus('1'));
       expect(second.details?.missing).toEqual(['GITHUB_TOKEN']);
     });
+  });
+
+  it('renews an expired sign-in before the escape hatch uses it', async () => {
+    const authorization: Array<string | null> = [];
+    vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+      if (String(input).endsWith('/login/oauth/access_token')) {
+        return Response.json({ access_token: 'gho_1', refresh_token: 'ghr_1', expires_in: 28_800 });
+      }
+      authorization.push(new Headers(init.headers).get('authorization'));
+      return Response.json({});
+    });
+    try {
+      await withTempRootAsync(async (root) => {
+        mkdirSync(join(root, '.baron'), { recursive: true });
+        writeFileSync(policyPath(root), serializePolicy(githubPolicy), 'utf8');
+        writeFileSync(
+          credentialsPath(root),
+          'GITHUB_OWNER=o\nGITHUB_REPO=r\nGITHUB_TOKEN=gho_0\nGITHUB_REFRESH_TOKEN=ghr_0\nGITHUB_TOKEN_EXPIRES_AT=2026-01-01T00:00:00.000Z\nGITHUB_OAUTH_CLIENT_ID=app\n',
+          'utf8',
+        );
+        await loadPorts(root, {}).nativeAccess?.('github', { method: 'GET', path: '/x' });
+        expect(authorization).toEqual([expect.stringContaining('gho_1')]);
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

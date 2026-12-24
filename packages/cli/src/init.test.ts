@@ -509,6 +509,57 @@ describe('runInit', () => {
       expect(fs.read(credentialsPath(ROOT))).toContain('something-else');
     });
 
+    it.each([
+      ['a pasted token', undefined],
+      ['a sign-in whose token does not expire', { authorize: async () => ({ token: 'fresh' }) }],
+    ])(
+      'drops what renewed the old sign-in when it is replaced by %s',
+      async (_label, deviceAuth) => {
+        // Left beside the new token, the old refresh token would later swap it for the old sign-in.
+        const fs = memoryFileSystem({
+          [credentialsPath(ROOT)]:
+            `${STORED}GITHUB_REFRESH_TOKEN=ghr_old\nGITHUB_TOKEN_EXPIRES_AT=2026-01-01T00:00:00.000Z\nGITHUB_OAUTH_CLIENT_ID=app\nLINEAR_API_KEY=k\n`,
+        });
+        await runInit({
+          root: ROOT,
+          issuesProvider: 'github',
+          fs,
+          env: {},
+          prompter: scriptedPrompter([deviceAuth !== undefined, true], ['fresh']),
+          introspector: createMemoryIntrospector(githubIntrospectionFixture),
+          deviceAuth: deviceAuth ?? signIn('unused'),
+          probeFor: probeRejecting('expired').probeFor,
+        });
+        const saved = fs.read(credentialsPath(ROOT)) as string;
+        expect(saved).toContain('GITHUB_TOKEN=fresh');
+        expect(saved).toContain('LINEAR_API_KEY=k');
+        expect(saved).not.toMatch(/REFRESH_TOKEN|EXPIRES_AT|OAUTH_CLIENT_ID/);
+      },
+    );
+
+    it('keeps what a running server renewed while the questions were being answered', async () => {
+      const fs = memoryFileSystem({
+        [credentialsPath(ROOT)]: `${STORED}LINEAR_API_KEY=lin_old\n`,
+      });
+      await runInit({
+        root: ROOT,
+        issuesProvider: 'github',
+        fs,
+        env: {},
+        prompter: scriptedPrompter([true, true]),
+        introspector: createMemoryIntrospector(githubIntrospectionFixture),
+        deviceAuth: {
+          async authorize() {
+            fs.mkdirp(`${ROOT}/.baron`);
+            fs.write(credentialsPath(ROOT), `${STORED}LINEAR_API_KEY=lin_renewed\n`);
+            return { token: 'fresh' };
+          },
+        },
+        probeFor: probeRejecting('expired').probeFor,
+      });
+      expect(fs.read(credentialsPath(ROOT))).toContain('LINEAR_API_KEY=lin_renewed');
+    });
+
     it('asks nobody on a --force run', async () => {
       const probe = probeRejecting('expired');
       const fs = memoryFileSystem({ [credentialsPath(ROOT)]: STORED });
