@@ -32,6 +32,13 @@ const RENEW_AHEAD_MS = 60_000;
 /** A renewal holds a lock others wait on, so it gives up rather than hang on a dead connection. */
 const RENEWAL_TIMEOUT_MS = 15_000;
 
+/**
+ * What GitHub answers when a refresh token has been used or has ended and no client secret came with
+ * it, in place of the documented `bad_refresh_token`. Its description blames the client id, which is
+ * not what is wrong.
+ */
+const REFRESH_TOKEN_ENDED = 'incorrect_client_credentials';
+
 /** The token endpoint's answer, for a first sign-in and for a renewal alike. */
 export interface GithubTokenResponse {
   access_token?: string;
@@ -69,6 +76,13 @@ export function isExpiring(expiresAt: string | undefined, now: number = Date.now
   return !Number.isNaN(at) && at - now < RENEW_AHEAD_MS;
 }
 
+function refusalReason(answer: GithubTokenResponse): string {
+  if (answer.error === REFRESH_TOKEN_ENDED) {
+    return `its refresh token was already used or is no longer valid (${answer.error})`;
+  }
+  return answer.error_description ?? answer.error ?? 'no token returned';
+}
+
 /**
  * Trade a refresh token for a new pair, which is returned in its stored form. No client secret:
  * GitHub does not ask for one when the token came from the device flow.
@@ -101,7 +115,7 @@ async function renewed(
   if (answer.access_token === undefined || answer.access_token.length === 0) {
     throw new CredentialRejectedError(
       GITHUB_PROVIDER,
-      `the sign-in could not be renewed: ${answer.error_description ?? answer.error ?? 'no token returned'}`,
+      `the sign-in could not be renewed: ${refusalReason(answer)}`,
     );
   }
   return { [GITHUB_TOKEN_KEY]: answer.access_token, ...signInExtras(answer, clientId) };

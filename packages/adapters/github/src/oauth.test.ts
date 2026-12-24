@@ -35,7 +35,11 @@ function tokenEndpoint(valid: string) {
     expect(body).not.toHaveProperty('client_secret');
     expect(body).toMatchObject({ grant_type: 'refresh_token', client_id: 'app' });
     if (body.refresh_token !== refresh) {
-      return Response.json({ error: 'bad_refresh_token', error_description: 'It is spent.' });
+      // As the live service answers without a client secret; the docs promise `bad_refresh_token`.
+      return Response.json({
+        error: 'incorrect_client_credentials',
+        error_description: 'The client_id and/or client_secret passed are incorrect.',
+      });
     }
     issued += 1;
     refresh = `ghr_${issued}`;
@@ -130,7 +134,7 @@ describe('replacing a token', () => {
     expect(store.stored).toEqual(stored);
   });
 
-  it('says to sign in again when GitHub refuses, with its reason and without the tokens', async () => {
+  it('says to sign in again when the refresh token has ended, not that the app is wrong', async () => {
     const store = memoryStore(signedIn());
     const error = await replaceGithubToken(
       store,
@@ -138,8 +142,19 @@ describe('replacing a token', () => {
       asFetch(tokenEndpoint('something else')),
     ).catch((e: unknown) => e as Error);
     expect(error).toBeInstanceOf(CredentialRejectedError);
-    expect((error as Error).message).toMatch(/baron init.*It is spent\./s);
-    expect((error as Error).message).not.toMatch(/gh[or]_/);
+    expect((error as Error).message).toMatch(/baron init.*refresh token was already used/s);
+    expect((error as Error).message).not.toMatch(/client_secret passed|gh[or]_/);
+  });
+
+  it('passes on any other reason GitHub gives for a refusal', async () => {
+    const refusal = { error: 'bad_refresh_token', error_description: 'It is spent.' };
+    await expect(
+      replaceGithubToken(
+        memoryStore(signedIn()),
+        'gho_0',
+        asFetch(async () => Response.json(refusal)),
+      ),
+    ).rejects.toThrow(/baron init.*It is spent\./s);
   });
 
   it('does not send anyone to sign in again because the network was down', async () => {
