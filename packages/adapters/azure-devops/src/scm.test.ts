@@ -637,6 +637,13 @@ describe('azure scm re-queue stale checks', () => {
     expect(urls[1]).toContain('/_apis/policy/evaluations/e2?');
   });
 
+  it('queues a still-rejected policy again on every call, which is why callers must bound it', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(listed(evaluation('e1', 'rejected')));
+    await transport().requeueStaleChecks('9');
+    await transport().requeueStaleChecks('9');
+    expect(mocks.requeueEvaluation).toHaveBeenCalledTimes(2);
+  });
+
   it('queues nothing when nothing is stale', async () => {
     mocks.getPolicyEvaluations.mockResolvedValue(listed(evaluation('e1', 'approved')));
     expect(await transport().requeueStaleChecks('9')).toEqual([]);

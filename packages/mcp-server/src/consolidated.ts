@@ -276,7 +276,7 @@ export const CONSOLIDATED_SCM_DEFINITIONS: readonly ToolDefinition[] = [
       'declines a merge surfaces as MERGE_FAILED rather than a false success. `pr_auto_complete` ' +
       '(pullRequestId, optional enabled/strategy/deleteSourceBranch) arms a PR to merge once its ' +
       'policies pass, `enabled: false` disarms it; `pr_requeue_checks` (pullRequestId) queues its ' +
-      'stale checks again (an expired Azure policy, a failed GitHub check suite) and names them; `pr_update` (pullRequestId, title and/or body, ' +
+      'stale checks again (an expired Azure policy, a failed GitHub check suite) and names them, and runs a still-red one again on every call, so bound it; `pr_update` (pullRequestId, title and/or body, ' +
       'which replaces the whole description).',
     inputSchema: schemaOf(TOOL_NAMES.scmWrite, {
       name: { type: 'string' },

@@ -523,7 +523,9 @@ export interface ScmTransport {
   ): Promise<AutoCompleteResult>;
   /**
    * Queue the PR's stale checks again and return their names; none stale is an empty list, not an
-   * error, so a caller can re-queue on every poll. Never called on a provider whose manifest lacks
+   * error. It is NOT a no-op for a check that is still red: a rejected Azure policy or a failed GitHub
+   * check suite is queued again on every call, so calling it unconditionally on each poll puts a
+   * genuinely failing build into an endless CI loop. The caller must bound it. Never called on a provider whose manifest lacks
    * `requeueChecks`.
    */
   requeueStaleChecks(pullRequestId: string): Promise<readonly string[]>;
@@ -573,7 +575,9 @@ export interface ScmPort {
   ): Promise<AutoCompleteResult>;
   /**
    * Queue a PR's stale checks again: an expired Azure policy never re-runs by itself, and a GitHub
-   * check suite that failed on a flake needs a nudge. Safe to repeat.
+   * check suite that failed on a flake needs a nudge. Repeating it is only free while nothing is stale: a check that is
+   * still rejected or failed runs again on EVERY call, so the caller must limit how often it asks
+   * (once per head commit, a retry budget) rather than call it on each poll.
    */
   requeueChecks(pullRequestId: string): Promise<RequeueResult>;
   /** Change a PR's title and/or description. */

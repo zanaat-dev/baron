@@ -49,7 +49,7 @@ clears it. `task-land` already calls it; reach for it directly when cleaning up 
 Scm port: `baron_scm_write op=branch_create`, `baron_scm_write op=pr_create`, `baron_scm_write op=pr_thread`,
 `baron_scm_read op=pr_status`, `baron_scm_read op=pr_for_branch`, `baron_scm_write op=pr_ready`, `baron_scm_write op=pr_merge`,
 `baron_scm_write op=pr_auto_complete` (merge by itself once the policies pass; `enabled: false` takes it back),
-`baron_scm_write op=pr_requeue_checks` (queue an expired Azure policy or a failed GitHub check suite again; names what it queued, `[]` when nothing was stale),
+`baron_scm_write op=pr_requeue_checks` (queue an expired Azure policy or a failed GitHub check suite again; names what it queued, `[]` when nothing was stale; a still-red check is re-run on every call, so never call it on each poll),
 `baron_scm_write op=pr_update` (title, whole description).
 **Landing a PR is Baron's job too** — don't shell out to `gh`/`az`: `pr_ready` takes a draft out of
 draft (task-finish opens drafts on purpose), and `pr_merge { pullRequestId, strategy?, deleteSourceBranch? }`

@@ -313,7 +313,8 @@ export function runScmConformance(target: ScmConformanceTarget): void {
       const first = await adapter.requeueChecks(pr.id);
       expect(first.pullRequestId).toBe(pr.id);
       expect(first.requeued.length).toBeGreaterThan(0);
-      // Safe to repeat on every poll: nothing stale is an empty list, not a failure.
+      // With nothing stale left the answer is an empty list, not a failure. That is all this proves:
+      // a check that is still red would be queued again, so callers must bound how often they ask.
       expect((await adapter.requeueChecks(pr.id)).requeued).toEqual([]);
     });
 

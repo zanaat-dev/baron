@@ -572,7 +572,9 @@ export const SCM_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
       "Queue a pull request's stale checks again and return their names: Azure re-queues the " +
       'branch-policy evaluations that expired (the target branch moved; Azure never re-runs them by ' +
       'itself) or were rejected, GitHub re-requests the check suites of the head commit that did not ' +
-      'pass. An empty list means nothing was stale. GitHub needs a credential that may write checks.',
+      'pass. An empty list means nothing was stale. A check that is still rejected or failed is queued ' +
+      'again on EVERY call, so do not call this on each poll: that loops a really failing build ' +
+      'forever; limit it yourself. GitHub needs a credential that may write checks.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,

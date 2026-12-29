@@ -786,6 +786,15 @@ describe('github scm re-queue stale checks', () => {
     });
   });
 
+  it('re-requests a still-failed suite on every call, which is why callers must bound it', async () => {
+    mocks.listSuitesForRef.mockResolvedValue({
+      data: { check_suites: [suite(1, 'completed', 'failure')] },
+    });
+    await transport().requeueStaleChecks('5');
+    await transport().requeueStaleChecks('5');
+    expect(mocks.rerequestSuite).toHaveBeenCalledTimes(2);
+  });
+
   it('queues nothing when nothing failed', async () => {
     mocks.listSuitesForRef.mockResolvedValue({
       data: { check_suites: [suite(2, 'completed', 'success')] },

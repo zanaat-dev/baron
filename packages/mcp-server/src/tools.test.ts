@@ -50,6 +50,7 @@ import {
   NOTIFY_TOOL_NAMES,
   type NativeAccess,
   RECIPE_TOOL_NAMES,
+  SCM_TOOL_DEFINITIONS,
   SCM_TOOL_NAMES,
   TOOL_DEFINITIONS,
   activeToolDefinitions,
@@ -704,6 +705,11 @@ describe('callScmTool', () => {
       );
     expect(await requeue()).toEqual({ pullRequestId: pr.id, requeued: ['memory-build'] });
     expect((await requeue()).requeued).toEqual([]);
+  });
+
+  it('warns in the pr_requeue_checks description that it must not run on every poll', () => {
+    const tool = SCM_TOOL_DEFINITIONS.find((t) => t.name === SCM_TOOL_NAMES.prRequeueChecks);
+    expect(tool?.description).toContain('EVERY call');
   });
 
   it('branches lists the remote branches under a prefix with their last author', async () => {
