@@ -60,6 +60,14 @@ export const githubCiStatusMaps: CiStatusMaps = {
 
 const DEFAULT_RUN_LIMIT = 50;
 const DEFAULT_TAIL_LINES = 200;
+const RUN_PAGE = 100;
+/** GitHub answers at most this many runs to one filtered search, so there is nothing to page after. */
+const RUN_SEARCH_MAX = 1000;
+/** How long after a pull request closed a run may start and still be its own (the `closed` event's). */
+const CLOSED_EVENT_GRACE_MS = 5 * 60_000;
+/** Events that run for a pull request: pull_request, pull_request_target, pull_request_review, … */
+const isPullRequestEvent = (event: string | undefined) =>
+  event?.startsWith('pull_request') ?? false;
 
 /** The workflow-run fields this transport reads (a structural subset of octokit's response type). */
 interface GhRun {
@@ -74,6 +82,9 @@ interface GhRun {
   created_at?: string;
   updated_at?: string;
   workflow_id?: number;
+  event?: string;
+  pull_requests?: readonly { number: number }[] | null;
+  head_repository?: { id: number } | null;
 }
 
 function toNativeRun(r: GhRun): NativeRun {
@@ -85,6 +96,12 @@ function toNativeRun(r: GhRun): NativeRun {
     // conclusion is null until the run finishes; treat that as "no result yet" so status classifies it.
     result: r.conclusion ?? undefined,
     branch: r.head_branch ?? undefined,
+    // Only while the pull request is open and not from a fork: GitHub empties the list afterwards.
+    // A query by pull request fills the id in itself (see runsOfPullRequest).
+    pullRequestId:
+      isPullRequestEvent(r.event) && r.pull_requests?.length === 1
+        ? String(r.pull_requests[0]?.number)
+        : undefined,
     number: r.run_number !== undefined ? String(r.run_number) : undefined,
     sha: r.head_sha,
     url: r.html_url,
@@ -101,6 +118,66 @@ export function createGithubCiTransport(options: GithubTransportOptions): CiTran
   const { owner, repo, replaceToken } = options;
   const octokit = createGithubOctokit(options, 'ci', replaceToken);
 
+  /**
+   * The newest runs GitHub returns for `filter` that also match `keep`, page by page: matching only
+   * the first page would lose a run to newer ones that do not match.
+   */
+  async function searchRuns(
+    filter: { branch?: string; head_sha?: string; created?: string },
+    limit: number,
+    keep?: (run: GhRun) => boolean,
+  ): Promise<GhRun[]> {
+    const perPage = keep === undefined ? Math.min(limit, RUN_PAGE) : RUN_PAGE;
+    const found: GhRun[] = [];
+    for (let page = 1; (page - 1) * perPage < RUN_SEARCH_MAX; page++) {
+      const { data } = await octokit.rest.actions.listWorkflowRunsForRepo({
+        owner,
+        repo,
+        ...filter,
+        per_page: perPage,
+        page,
+      });
+      const runs: readonly GhRun[] = data.workflow_runs;
+      found.push(...(keep === undefined ? runs : runs.filter(keep)));
+      if (found.length >= limit || runs.length < perPage) break;
+    }
+    return found.slice(0, limit);
+  }
+
+  /**
+   * GitHub has no filter by pull request, and a run names its pull requests only while they are open:
+   * found live, every run of a merged pull request has an empty list. So a run is matched by what it
+   * keeps: a pull-request event, on the head branch of the same repository, in the pull request's
+   * lifetime (a branch name can be used again).
+   */
+  async function runsOfPullRequest(
+    id: string,
+    query: RunQuery,
+    limit: number,
+  ): Promise<NativeRun[]> {
+    const number = Number(id);
+    if (!Number.isInteger(number) || number < 1) return [];
+    const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
+    const until =
+      pr.closed_at != null
+        ? new Date(Date.parse(pr.closed_at) + CLOSED_EVENT_GRACE_MS).toISOString()
+        : '*';
+    const runs = await searchRuns(
+      {
+        branch: pr.head.ref,
+        created: `${pr.created_at}..${until}`,
+        ...(query.sha !== undefined ? { head_sha: query.sha } : {}),
+      },
+      limit,
+      (r) =>
+        isPullRequestEvent(r.event) &&
+        r.head_repository?.id === pr.head.repo?.id &&
+        (!r.pull_requests?.length || r.pull_requests.some((p) => p.number === number)) &&
+        (query.pipelineId === undefined || String(r.workflow_id) === query.pipelineId),
+    );
+    return runs.map((r) => ({ ...toNativeRun(r), pullRequestId: id }));
+  }
+
   return {
     async listPipelines(query: PipelineQuery): Promise<readonly Pipeline[]> {
       const { data } = await octokit.rest.actions.listRepoWorkflows({
@@ -112,17 +189,18 @@ export function createGithubCiTransport(options: GithubTransportOptions): CiTran
     },
 
     async listRuns(query: RunQuery): Promise<readonly NativeRun[]> {
-      const { data } = await octokit.rest.actions.listWorkflowRunsForRepo({
-        owner,
-        repo,
-        ...(query.branch !== undefined ? { branch: query.branch } : {}),
-        ...(query.sha !== undefined ? { head_sha: query.sha } : {}),
-        per_page: query.limit ?? DEFAULT_RUN_LIMIT,
-      });
-      const runs = data.workflow_runs.map(toNativeRun);
-      return query.pipelineId !== undefined
-        ? runs.filter((r) => r.pipelineId === query.pipelineId)
-        : runs;
+      const { pipelineId, pullRequestId } = query;
+      const limit = query.limit ?? DEFAULT_RUN_LIMIT;
+      if (pullRequestId !== undefined) return runsOfPullRequest(pullRequestId, query, limit);
+      const runs = await searchRuns(
+        {
+          ...(query.branch !== undefined ? { branch: query.branch } : {}),
+          ...(query.sha !== undefined ? { head_sha: query.sha } : {}),
+        },
+        limit,
+        pipelineId !== undefined ? (r) => String(r.workflow_id) === pipelineId : undefined,
+      );
+      return runs.map(toNativeRun);
     },
 
     async getRun(id: string): Promise<NativeRunDetail> {

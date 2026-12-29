@@ -108,6 +108,9 @@ export interface PipelineQuery {
   readonly limit?: number | undefined;
 }
 
+/** How many runs a query by status looks through at least (see {@link RunQuery.status}). */
+export const STATUS_WINDOW = 100;
+
 export interface RunQuery {
   readonly pipelineId?: string | undefined;
   readonly branch?: string | undefined;
@@ -122,6 +125,10 @@ export interface RunQuery {
    * on its target branch, the one that matters once a pull request has landed.
    */
   readonly sha?: string | undefined;
+  /**
+   * Runs in this normalized status. Providers know only their own status names, so the port matches
+   * after normalizing, over the newest {@link STATUS_WINDOW} runs (or `limit`, when that is more).
+   */
   readonly status?: RunStatus | undefined;
   readonly limit?: number | undefined;
 }
@@ -269,11 +276,15 @@ export class BaseCiAdapter implements CiPort {
   }
 
   async runs(query: RunQuery = {}): Promise<readonly Run[]> {
-    const native = await this.transport.listRuns(query);
+    const { status, limit } = query;
+    const native = await this.transport.listRuns(
+      status === undefined ? query : { ...query, limit: Math.max(limit ?? 0, STATUS_WINDOW) },
+    );
     // A provider without a commit filter scans a window and matches here; the port re-checks so a
     // run that did not build the commit is never reported as its build, whatever the transport did.
     const matching = query.sha === undefined ? native : native.filter((n) => n.sha === query.sha);
-    return matching.map((n) => this.toRun(n));
+    const runs = matching.map((n) => this.toRun(n));
+    return status === undefined ? runs : runs.filter((r) => r.status === status).slice(0, limit);
   }
 
   async run(id: string): Promise<RunDetail> {

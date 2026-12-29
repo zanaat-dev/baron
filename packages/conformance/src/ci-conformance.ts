@@ -87,6 +87,17 @@ export function runCiConformance(target: CiConformanceTarget): void {
       expect(await adapter.runs({ sha: 'no-such-commit' })).toEqual([]);
     });
 
+    it('finds the runs in a status, and only those', async () => {
+      const { adapter } = target.build();
+      const all = await adapter.runs();
+      for (const status of new Set(all.map((r) => r.status))) {
+        const found = await adapter.runs({ status });
+        const expected = all.filter((r) => r.status === status).map((r) => r.id);
+        expect(found.map((r) => r.id)).toEqual(expected);
+        expect(await adapter.runs({ status, limit: 1 })).toHaveLength(1);
+      }
+    });
+
     it('returns run detail with normalized stage statuses', async () => {
       const { adapter } = target.build();
       const runs = await adapter.runs();
