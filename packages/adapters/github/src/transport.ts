@@ -91,7 +91,8 @@ export function createGithubTransport(options: GithubTransportOptions): IssuesTr
     discriminator: discriminator ?? data.state ?? GH_STATE.OPEN,
     parentId: undefined,
     labels: labelNames(data.labels),
-    assignee: data.assignee?.login ?? undefined,
+    // Found live: the pinned REST version (2026-03-10) no longer returns `assignee`, only the list.
+    assignee: data.assignees?.[0]?.login,
     url: data.html_url,
   });
 

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   addLabels: vi.fn(),
   update: vi.fn(),
-  getAuthenticated: vi.fn(),
+  graphql: vi.fn(),
   get: vi.fn(),
   listForRepo: vi.fn(),
 }));
@@ -18,6 +18,7 @@ vi.mock('octokit', () => ({
       // The real client carries hooks; the factory installs a version hook and, for a bound port,
       // a permission-error hook on it.
       hook: { before: vi.fn(), error: vi.fn() },
+      graphql: mocks.graphql,
       rest: {
         issues: {
           update: mocks.update,
@@ -25,7 +26,6 @@ vi.mock('octokit', () => ({
           addLabels: mocks.addLabels,
           listForRepo: mocks.listForRepo,
         },
-        users: { getAuthenticated: mocks.getAuthenticated },
       },
       paginate: {
         async *iterator(method: (query: unknown) => Promise<unknown>, query: unknown) {
@@ -40,14 +40,14 @@ const { createGithubTransport } = await import('./transport.js');
 
 describe('github transport @me assignment', () => {
   it("resolves '@me' to the token owner's login, never assigning the literal '@me'", async () => {
-    mocks.getAuthenticated.mockResolvedValue({ data: { login: 'octocat' } });
+    mocks.graphql.mockResolvedValue({ viewer: { login: 'octocat' } });
     mocks.update.mockResolvedValue({
       data: {
         number: 5,
         title: 't',
         state: 'open',
         labels: [],
-        assignee: { login: 'octocat' },
+        assignees: [{ login: 'octocat' }],
         html_url: 'https://example.test/5',
       },
     });
@@ -56,7 +56,7 @@ describe('github transport @me assignment', () => {
     const issue = await transport.assignIssue('5', '@me');
 
     // The bug: assignees: ['@me']. The fix resolves it to the authenticated login first.
-    expect(mocks.getAuthenticated).toHaveBeenCalled();
+    expect(mocks.graphql).toHaveBeenCalled();
     expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ assignees: ['octocat'] }));
     expect(issue.assignee).toBe('octocat');
   });
@@ -155,7 +155,6 @@ describe('github transport queryIssues', () => {
     title: `#${number}`,
     state: 'open',
     labels: labels.map((name) => ({ name })),
-    assignee: logins[0] === undefined ? null : { login: logins[0] },
     assignees: logins.map((login) => ({ login })),
   });
   const ids = async (
@@ -165,8 +164,16 @@ describe('github transport queryIssues', () => {
       (i) => i.id,
     );
 
+  it('reads the assignee from the list, the only place the pinned API version has it', async () => {
+    mocks.listForRepo.mockResolvedValue({ data: [item(1, [], 'kim', 'octocat'), item(2, [])] });
+    const issues = await createGithubTransport({ owner: 'o', repo: 'r', token: 'x' }).queryIssues(
+      {},
+    );
+    expect(issues.map((i) => i.assignee)).toEqual(['kim', undefined]);
+  });
+
   it("asks for '@others' as anyone and drops what is mine, also as a second assignee", async () => {
-    mocks.getAuthenticated.mockResolvedValue({ data: { login: 'octocat' } });
+    mocks.graphql.mockResolvedValue({ viewer: { login: 'octocat' } });
     mocks.listForRepo.mockResolvedValue({
       data: [item(3, [], 'octocat'), item(2, [], 'kim', 'octocat'), item(1, [], 'kim')],
     });

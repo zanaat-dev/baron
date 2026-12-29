@@ -39,7 +39,9 @@ beforeEach(() => {
     const token = (new Headers(init.headers).get('authorization') ?? '').replace(/^token /, '');
     sent.push({ method: init.method ?? 'GET', path, token });
     if (!accepted.has(token)) return json(401, { message: 'Bad credentials' });
-    if (path === '/user') return json(200, { login: `owner-of-${token}` });
+    if (path === '/graphql') {
+      return json(200, { data: { viewer: { login: `owner-of-${token}` } } });
+    }
     return json(200, issue(7));
   });
 });
