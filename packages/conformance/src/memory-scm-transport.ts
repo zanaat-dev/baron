@@ -1,9 +1,11 @@
 import type {
+  ChangedFile,
   CheckSummary,
   MergeOptions,
   NativeBranch,
   NativePullRequest,
   NativePullRequestInput,
+  NativePullRequestQuery,
   NativeThread,
   PrState,
   PrStateFilter,
@@ -36,6 +38,8 @@ export interface MemoryScmTransportOptions {
    * because a link that silently fails to land is the defect this flag exists to expose.
    */
   readonly linksIssues?: boolean | undefined;
+  /** The files each PR changes, by its source branch; a branch not named here changes `README.md`. */
+  readonly files?: Readonly<Record<string, readonly ChangedFile[]>> | undefined;
 }
 
 const ALL_GREEN: CheckSummary = {
@@ -98,6 +102,27 @@ export function createMemoryScmTransport(opts: MemoryScmTransportOptions = {}): 
       return stateFilter === 'all'
         ? forBranch[0]
         : forBranch.find((pr) => state(pr) === stateFilter);
+    },
+
+    async listPullRequests(query: NativePullRequestQuery) {
+      const matching = [...prs]
+        .reverse()
+        .filter((pr) => query.state === 'all' || (pr.state ?? 'open') === query.state)
+        .filter((pr) => query.targetBranch === undefined || pr.targetBranch === query.targetBranch)
+        .map((pr) => ({ ...pr, author: 'mem-user', fromFork: false }));
+      return {
+        pullRequests: matching.slice(0, query.limit),
+        truncated: matching.length > query.limit,
+      };
+    },
+
+    async listPullRequestFiles(pullRequestId: string) {
+      const pr = prs.find((p) => p.id === pullRequestId);
+      if (pr === undefined) throw new Error(`memory scm: PR '${pullRequestId}' not found`);
+      const files = opts.files?.[pr.sourceBranch] ?? [
+        { path: 'README.md', change: 'modified' as const },
+      ];
+      return { files, truncated: false };
     },
 
     async addPullRequestThread(pullRequestId: string, _body: string): Promise<NativeThread> {

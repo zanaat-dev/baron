@@ -662,6 +662,25 @@ describe('callScmTool', () => {
     });
     expect(parse(found.content[0]?.text ?? '{}').id).toBe(created.id);
   });
+
+  it('pr_list lists the open PRs and pr_files the files of one', async () => {
+    const port = scmPort();
+    const create = (sourceBranch: string) =>
+      callScmTool(port, SCM_TOOL_NAMES.prCreate, { title: 'PR', sourceBranch });
+    await create('feature/a');
+    const b = parse((await create('feature/b')).content[0]?.text ?? '{}');
+    const list = JSON.parse(
+      (await callScmTool(port, SCM_TOOL_NAMES.prList, { limit: 1 })).content[0]?.text ?? '{}',
+    );
+    expect(list).toMatchObject({ truncated: true, pullRequests: [{ sourceBranch: 'feature/b' }] });
+    const files = await callScmTool(port, SCM_TOOL_NAMES.prFiles, { pullRequestId: b.id });
+    expect(JSON.parse(files.content[0]?.text ?? '{}').files[0].path).toBe('README.md');
+  });
+
+  it('pr_list refuses a state it does not know', async () => {
+    const result = await callScmTool(scmPort(), SCM_TOOL_NAMES.prList, { state: 'active' });
+    expect(result.structuredContent?.code).toBe('INVALID_ARGS');
+  });
 });
 
 describe('baron_issue_assign', () => {

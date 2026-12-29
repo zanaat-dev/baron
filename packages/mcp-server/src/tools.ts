@@ -12,6 +12,8 @@ import {
   type MutationChannel,
   type NotifyPort,
   PR_ISSUE_RELATIONS,
+  PR_LIST_DEFAULT_LIMIT,
+  PR_LIST_MAX_LIMIT,
   PR_STATE_FILTERS,
   type PrIssueRelation,
   type PrStateFilter,
@@ -562,6 +564,50 @@ export const SCM_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
           description: "Lifecycle to search: 'open' (default), 'merged', 'closed', or 'all'.",
         },
       },
+    },
+  },
+  {
+    name: SCM_TOOL_NAMES.prList,
+    mutatesProvider: false,
+    description:
+      "List the repository's pull requests, newest first: title, author, source and target branch, " +
+      'draft, state, and whether the source branch is in a fork. `truncated: true` means more match ' +
+      'than are listed, so do not conclude that a pull request does not exist.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        state: {
+          type: 'string',
+          enum: PR_STATE_FILTER_ENUM,
+          description: "Lifecycle to list: 'open' (default), 'merged', 'closed', or 'all'.",
+        },
+        targetBranch: {
+          type: 'string',
+          minLength: 1,
+          description: 'Only pull requests into this branch (no refs/heads/).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: PR_LIST_MAX_LIMIT,
+          description: `At most this many (default ${PR_LIST_DEFAULT_LIMIT}).`,
+        },
+      },
+    },
+  },
+  {
+    name: SCM_TOOL_NAMES.prFiles,
+    mutatesProvider: false,
+    description:
+      'List the files a pull request changes against its target, each as added, modified, deleted or ' +
+      'renamed (with its previous path). Compare two pull requests by these to see whether they touch ' +
+      'the same file. `truncated: true` means the provider did not list them all.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pullRequestId'],
+      properties: { pullRequestId: { type: 'string', minLength: 1 } },
     },
   },
 ];
@@ -1270,6 +1316,25 @@ export function callScmTool(
         );
         return pr ?? null;
       });
+    case SCM_TOOL_NAMES.prList:
+      return run(() => {
+        const state = optionalString(args, 'state');
+        if (state !== undefined && !isPrStateFilter(state)) {
+          throw new BaronError(
+            `Invalid state '${state}'. Expected one of: ${PR_STATE_FILTERS.join(', ')}.`,
+            INVALID_ARGS,
+          );
+        }
+        const targetBranch = optionalString(args, 'targetBranch');
+        const limit = optNumber(args, 'limit');
+        return port.listPrs({
+          ...(state !== undefined ? { state } : {}),
+          ...(targetBranch !== undefined ? { targetBranch } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+      });
+    case SCM_TOOL_NAMES.prFiles:
+      return run(() => port.prFiles(requireString(args, 'pullRequestId')));
     case SCM_TOOL_NAMES.prThread:
       return run(() =>
         port.addPullRequestThread(

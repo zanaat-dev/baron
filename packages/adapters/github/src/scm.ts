@@ -1,9 +1,12 @@
 import {
   BaronError,
   BaseScmAdapter,
+  type ChangedFile,
+  type ChangedFiles,
   type CheckRollup,
   type CheckSummary,
   CredentialPermissionError,
+  type FileChange,
   type GapPolicy,
   type Logger,
   type MergeOptions,
@@ -13,6 +16,8 @@ import {
   type NativeBranch,
   type NativePullRequest,
   type NativePullRequestInput,
+  type NativePullRequestList,
+  type NativePullRequestQuery,
   type NativeThread,
   type PrIssueRelation,
   type PrState,
@@ -26,6 +31,20 @@ import { createLoginResolver } from './login.js';
 import { createGithubOctokit } from './octokit.js';
 import { GITHUB_PROVIDER } from './provider.js';
 import type { GithubTransportOptions } from './transport.js';
+
+const PAGE = 100;
+/** GitHub lists at most this many files of a pull request, whatever the paging asks for. */
+const MAX_PR_FILES = 3000;
+
+/** GitHub's file status -> the normalized change. `copied` is a new file; `unchanged` has no name here. */
+const FILE_CHANGE: Record<string, FileChange> = {
+  added: 'added',
+  copied: 'added',
+  modified: 'modified',
+  changed: 'modified',
+  removed: 'deleted',
+  renamed: 'renamed',
+};
 
 /** GitHub's `mergeable_state` values that decide the mergeability on their own. */
 const MERGEABLE_STATE = {
@@ -437,6 +456,70 @@ export function createGithubScmTransport(options: GithubTransportOptions): ScmTr
         state: prState(match),
         mergeSha,
       };
+    },
+
+    async listPullRequests(query: NativePullRequestQuery): Promise<NativePullRequestList> {
+      // As in findPullRequestByBranch: "merged" is not a state GitHub lists by, so merged and closed
+      // are told apart here, and the pages are read until enough of the asked kind are found.
+      const listState = query.state === 'open' || query.state === 'all' ? query.state : 'closed';
+      const found: NativePullRequest[] = [];
+      for (let page = 1; ; page += 1) {
+        const { data } = await octokit.rest.pulls.list({
+          owner,
+          repo,
+          state: listState,
+          ...(query.targetBranch !== undefined ? { base: query.targetBranch } : {}),
+          sort: 'created',
+          direction: 'desc',
+          per_page: PAGE,
+          page,
+        });
+        for (const pr of data) {
+          const state: PrState =
+            pr.merged_at != null ? 'merged' : pr.state === 'closed' ? 'closed' : 'open';
+          if (query.state !== 'all' && state !== query.state) continue;
+          // One more than asked is what tells a full list from a cut one.
+          if (found.length === query.limit) return { pullRequests: found, truncated: true };
+          found.push({
+            id: String(pr.number),
+            number: String(pr.number),
+            title: pr.title,
+            url: pr.html_url,
+            sourceBranch: pr.head.ref,
+            targetBranch: pr.base.ref,
+            draft: pr.draft ?? false,
+            state,
+            author: pr.user?.login,
+            // A deleted fork leaves no head repository; it was not this one either.
+            fromFork: pr.head.repo?.full_name !== pr.base.repo.full_name,
+          });
+        }
+        if (data.length < PAGE) return { pullRequests: found, truncated: false };
+      }
+    },
+
+    async listPullRequestFiles(pullRequestId: string): Promise<ChangedFiles> {
+      const files: ChangedFile[] = [];
+      for (let page = 1; ; page += 1) {
+        const { data } = await octokit.rest.pulls.listFiles({
+          owner,
+          repo,
+          pull_number: Number(pullRequestId),
+          per_page: PAGE,
+          page,
+        });
+        for (const file of data) {
+          files.push({
+            path: file.filename,
+            change: FILE_CHANGE[file.status] ?? 'unknown',
+            ...(file.previous_filename !== undefined && file.status === 'renamed'
+              ? { previousPath: file.previous_filename }
+              : {}),
+          });
+        }
+        if (files.length >= MAX_PR_FILES) return { files, truncated: true };
+        if (data.length < PAGE) return { files, truncated: false };
+      }
     },
 
     async defaultBranch(): Promise<string> {

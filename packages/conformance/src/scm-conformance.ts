@@ -1,5 +1,6 @@
 import {
   CHECK_ROLLUPS,
+  FILE_CHANGES,
   type GapPolicy,
   MERGEABILITIES,
   type RecordingLogger,
@@ -193,6 +194,66 @@ export function runScmConformance(target: ScmConformanceTarget): void {
       expect(found?.state).toBe('merged');
       if (merged.sha !== undefined) expect(found?.mergeSha).toBe(merged.sha);
       if (found?.mergeSha !== undefined) expect(found.mergeSha.length).toBeGreaterThan(0);
+    });
+
+    it('listPrs lists the open pull requests, newest first, and says when it cut the list', async () => {
+      const { adapter } = target.build();
+      const first = await adapter.createPullRequest({
+        title: 'one',
+        sourceBranch: 'feature/one',
+        targetBranch: 'main',
+      });
+      const second = await adapter.createPullRequest({
+        title: 'two',
+        sourceBranch: 'feature/two',
+        targetBranch: 'release',
+      });
+      const all = await adapter.listPrs();
+      expect(all.pullRequests.map((pr) => pr.id)).toEqual([second.id, first.id]);
+      expect(all.truncated).toBe(false);
+      for (const pr of all.pullRequests) {
+        expect(pr.state).toBe('open');
+        expect(pr.sourceBranch).toBeTruthy();
+        expect(typeof pr.fromFork).toBe('boolean');
+        // Not part of a list on any provider, so no caller learns to rely on one that has it.
+        expect(pr.mergeSha).toBeUndefined();
+      }
+      const cut = await adapter.listPrs({ limit: 1 });
+      expect(cut.pullRequests.map((pr) => pr.id)).toEqual([second.id]);
+      expect(cut.truncated).toBe(true);
+      const into = await adapter.listPrs({ targetBranch: 'main' });
+      expect(into.pullRequests.map((pr) => pr.id)).toEqual([first.id]);
+    });
+
+    it('listPrs filters by lifecycle state', async () => {
+      const { adapter } = target.build();
+      const landed = await adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/a' });
+      await adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/b' });
+      await adapter.mergePr(landed.id);
+      const branches = async (state: 'open' | 'merged' | 'closed' | 'all') =>
+        (await adapter.listPrs({ state })).pullRequests.map((pr) => pr.sourceBranch);
+      expect(await branches('open')).toEqual(['feature/b']);
+      expect(await branches('merged')).toEqual(['feature/a']);
+      expect(await branches('closed')).toEqual([]);
+      expect(await branches('all')).toEqual(['feature/b', 'feature/a']);
+    });
+
+    it('listPrs refuses a limit it cannot honor instead of returning a list that looks whole', async () => {
+      const { adapter } = target.build();
+      await expect(adapter.listPrs({ limit: 0 })).rejects.toThrow(/limit/);
+      await expect(adapter.listPrs({ limit: 5000 })).rejects.toThrow(/limit/);
+    });
+
+    it('prFiles returns root-relative paths with a normalized change', async () => {
+      const { adapter } = target.build();
+      const pr = await adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/x' });
+      const { files, truncated } = await adapter.prFiles(pr.id);
+      expect(files.length).toBeGreaterThan(0);
+      expect(typeof truncated).toBe('boolean');
+      for (const file of files) {
+        expect(file.path.startsWith('/')).toBe(false);
+        expect(FILE_CHANGES).toContain(file.change);
+      }
     });
 
     it('addPullRequestThread returns a thread reference', async () => {

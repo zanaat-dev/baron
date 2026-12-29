@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   getPullRequestWorkItemRefs: vi.fn(),
   updatePullRequest: vi.fn(),
   getPullRequests: vi.fn(),
+  getPullRequestIterations: vi.fn(),
+  getPullRequestIterationChanges: vi.fn(),
   getPolicyEvaluations: vi.fn(),
 }));
 
@@ -22,6 +24,8 @@ vi.mock('azure-devops-node-api', () => ({
         getPullRequestWorkItemRefs: mocks.getPullRequestWorkItemRefs,
         updatePullRequest: mocks.updatePullRequest,
         getPullRequests: mocks.getPullRequests,
+        getPullRequestIterations: mocks.getPullRequestIterations,
+        getPullRequestIterationChanges: mocks.getPullRequestIterationChanges,
       }),
       getPolicyApi: async () => ({ rest: { get: mocks.getPolicyEvaluations } }),
     };
@@ -358,6 +362,103 @@ describe('azure scm findPullRequestByBranch', () => {
       targetBranch: 'dev',
       state: 'merged',
       mergeSha: '8d5a750e',
+    });
+  });
+});
+
+describe('azure scm listPullRequests', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const pr = (id: number, over: Record<string, unknown> = {}) => ({
+    pullRequestId: id,
+    title: `PR ${id}`,
+    status: 1, // Active
+    sourceRefName: `refs/heads/feature/${id}`,
+    targetRefName: 'refs/heads/dev',
+    createdBy: { uniqueName: 'kim@example.test', displayName: 'Kim' },
+    ...over,
+  });
+  const answer = (total: number) =>
+    mocks.getPullRequests.mockImplementation(
+      async (_r: string, _c: unknown, _p: string, _l: undefined, skip: number, top: number) =>
+        Array.from({ length: Math.max(0, Math.min(top, total - skip)) }, (_, i) =>
+          pr(total - skip - i),
+        ),
+    );
+
+  it('pages past one answer and tells a whole list from a cut one', async () => {
+    answer(130);
+    const whole = await transport().listPullRequests({ state: 'open', limit: 130 });
+    expect(whole.pullRequests).toHaveLength(130);
+    expect(new Set(whole.pullRequests.map((p) => p.id)).size).toBe(130);
+    expect(whole.truncated).toBe(false);
+    const cut = await transport().listPullRequests({ state: 'open', limit: 129 });
+    expect(cut.pullRequests).toHaveLength(129);
+    expect(cut.truncated).toBe(true);
+  });
+
+  it('strips the refs, names the author and marks a fork', async () => {
+    mocks.getPullRequests.mockResolvedValue([
+      pr(2, { forkSource: { name: 'refs/heads/x' } }),
+      pr(1),
+    ]);
+    const list = await transport().listPullRequests({
+      state: 'open',
+      targetBranch: 'dev',
+      limit: 10,
+    });
+    expect(mocks.getPullRequests.mock.calls[0]?.[1]).toEqual({
+      status: 1,
+      targetRefName: 'refs/heads/dev',
+    });
+    expect(list.pullRequests[0]).toMatchObject({
+      sourceBranch: 'feature/2',
+      targetBranch: 'dev',
+      author: 'kim@example.test',
+      fromFork: true,
+    });
+    expect(list.pullRequests[1]?.fromFork).toBe(false);
+  });
+});
+
+describe('azure scm listPullRequestFiles', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('compares the last push with the merge base and follows every page', async () => {
+    mocks.getPullRequestIterations.mockResolvedValue([{ id: 1 }, { id: 3 }, { id: 2 }]);
+    mocks.getPullRequestIterationChanges
+      .mockResolvedValueOnce({
+        changeEntries: [
+          { changeType: 1, item: { path: '/a.ts' } },
+          { changeType: 10, item: { path: '/new.ts' }, originalPath: '/old.ts' },
+        ],
+        nextSkip: 2,
+        nextTop: 2000,
+      })
+      .mockResolvedValueOnce({
+        changeEntries: [{ changeType: 16, item: {}, originalPath: '/gone.ts' }],
+        nextSkip: 0,
+        nextTop: 0,
+      });
+    expect(await transport().listPullRequestFiles('42')).toEqual({
+      files: [
+        { path: 'a.ts', change: 'added' },
+        { path: 'new.ts', change: 'renamed', previousPath: 'old.ts' },
+        { path: 'gone.ts', change: 'deleted' },
+      ],
+      truncated: false,
+    });
+    const calls = mocks.getPullRequestIterationChanges.mock.calls;
+    expect(calls.map((c) => [c[2], c[5], c[6]])).toEqual([
+      [3, 0, 0],
+      [3, 2, 0],
+    ]);
+  });
+
+  it('fails loudly without an iteration instead of saying that nothing changed', async () => {
+    mocks.getPullRequestIterations.mockResolvedValue([]);
+    await expect(transport().listPullRequestFiles('42')).rejects.toMatchObject({
+      code: 'PR_FILES_UNREADABLE',
     });
   });
 });
