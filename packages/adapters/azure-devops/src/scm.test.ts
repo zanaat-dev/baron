@@ -667,6 +667,21 @@ describe('azure scm re-queue stale checks', () => {
     expect(await transport().requeueStaleChecks('9')).toEqual(['Build']);
   });
 
+  it('reports a rejected policy it could not queue for any reason but "cannot be queued"', async () => {
+    for (const failure of [
+      Object.assign(new Error('Failed request: (403)'), { statusCode: 403 }),
+      Object.assign(new Error('Failed request: (503)'), { statusCode: 503 }),
+      new Error('socket hang up'),
+    ]) {
+      mocks.getPolicyEvaluations.mockResolvedValue(listed(evaluation('e1', 'rejected')));
+      mocks.requeueEvaluation.mockRejectedValueOnce(failure);
+      await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
+        code: 'REQUEUE_REFUSED',
+        message: expect.stringContaining('Queued: none'),
+      });
+    }
+  });
+
   it('says so when Azure refuses to re-queue an expired policy, naming what was queued', async () => {
     mocks.getPolicyEvaluations.mockResolvedValue(
       listed(evaluation('e1', 'expired'), evaluation('e2', 'expired', true, 'Other')),

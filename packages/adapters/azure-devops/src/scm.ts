@@ -104,8 +104,11 @@ function policyArtifactId(projectId: string, pullRequestId: string): string {
 
 /** The provider would not read the policy evaluations, so "nothing is stale" cannot be claimed. */
 export const POLICY_EVALUATIONS_UNREADABLE = 'POLICY_EVALUATIONS_UNREADABLE';
-/** The provider refused to queue an expired check again. */
+/** The provider did not queue a stale check again. */
 export const REQUEUE_REFUSED = 'REQUEUE_REFUSED';
+
+/** Azure's answer to re-queuing a policy that cannot be queued (a reviewer policy, say). */
+const POLICY_NOT_REQUEUEABLE_STATUS = 400;
 
 export const COMPLETION_TIMEOUT_MS = 20_000;
 export const COMPLETION_POLL_MS = 1_000;
@@ -721,7 +724,7 @@ export function createAzureDevOpsScmTransport(
         );
       }
       const queued: string[] = [];
-      const refusedExpired: string[] = [];
+      const refused: string[] = [];
       for (const record of listed.result.value ?? []) {
         if (record.configuration?.isEnabled !== true) continue;
         if (record.status !== POLICY_STATUS.EXPIRED && record.status !== POLICY_STATUS.REJECTED) {
@@ -735,13 +738,15 @@ export function createAzureDevOpsScmTransport(
         // typed-rest-client throws for most non-2xx answers (400/403/5xx, a network failure) and
         // returns a null result only for a 404, so both shapes have to count as a refusal.
         let refusal: string | undefined;
+        let statusCode: number | undefined;
         try {
           const response = await rest.update<unknown>(url, {});
           if (response.statusCode < 200 || response.statusCode >= 300) {
+            statusCode = response.statusCode;
             refusal = `HTTP ${response.statusCode}`;
           }
         } catch (error) {
-          const statusCode = (error as { statusCode?: number }).statusCode;
+          statusCode = (error as { statusCode?: number }).statusCode;
           refusal =
             statusCode !== undefined
               ? `HTTP ${statusCode}`
@@ -751,16 +756,22 @@ export function createAzureDevOpsScmTransport(
         }
         if (refusal === undefined) {
           queued.push(label);
-        } else if (record.status === POLICY_STATUS.EXPIRED) {
-          refusedExpired.push(`${label} (${refusal})`);
+        } else if (
+          record.status === POLICY_STATUS.REJECTED &&
+          statusCode === POLICY_NOT_REQUEUEABLE_STATUS
+        ) {
+          // Azure's own "this policy cannot be queued again" (required reviewers, say): a verdict,
+          // not a stale check. The status read still reports it as failed.
+        } else {
+          // Anything else (no permission, a 5xx, a dropped connection) says nothing about whether
+          // the check is stale, so it is reported, never read as "nothing to queue".
+          refused.push(`${label} (${refusal})`);
         }
-        // A rejected policy Azure will not queue again (required reviewers, say) is a verdict, not
-        // a stale check: leave it, the status read still reports it as failed.
       }
-      if (refusedExpired.length > 0) {
+      if (refused.length > 0) {
         throw new BaronError(
-          `Azure DevOps refused to re-queue an expired policy on pull request ${pullRequestId}: ` +
-            `${refusedExpired.join(', ')}. Queued: ${queued.length === 0 ? 'none' : queued.join(', ')}.`,
+          `Azure DevOps did not re-queue every stale policy on pull request ${pullRequestId}: ` +
+            `${refused.join(', ')}. Queued: ${queued.length === 0 ? 'none' : queued.join(', ')}.`,
           REQUEUE_REFUSED,
         );
       }
