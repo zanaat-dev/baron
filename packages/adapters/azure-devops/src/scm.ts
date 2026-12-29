@@ -732,11 +732,27 @@ export function createAzureDevOpsScmTransport(
           `${orgUrl}/${encodeURIComponent(project)}/_apis/policy/evaluations/` +
           `${encodeURIComponent(record.evaluationId)}?api-version=${POLICY_EVALUATIONS_API_VERSION}`;
         const label = record.configuration?.type?.displayName ?? record.evaluationId;
-        const response = await rest.update<unknown>(url, {});
-        if (response.statusCode >= 200 && response.statusCode < 300) {
+        // typed-rest-client throws for most non-2xx answers (400/403/5xx, a network failure) and
+        // returns a null result only for a 404, so both shapes have to count as a refusal.
+        let refusal: string | undefined;
+        try {
+          const response = await rest.update<unknown>(url, {});
+          if (response.statusCode < 200 || response.statusCode >= 300) {
+            refusal = `HTTP ${response.statusCode}`;
+          }
+        } catch (error) {
+          const statusCode = (error as { statusCode?: number }).statusCode;
+          refusal =
+            statusCode !== undefined
+              ? `HTTP ${statusCode}`
+              : error instanceof Error
+                ? error.message
+                : String(error);
+        }
+        if (refusal === undefined) {
           queued.push(label);
         } else if (record.status === POLICY_STATUS.EXPIRED) {
-          refusedExpired.push(`${label} (HTTP ${response.statusCode})`);
+          refusedExpired.push(`${label} (${refusal})`);
         }
         // A rejected policy Azure will not queue again (required reviewers, say) is a verdict, not
         // a stale check: leave it, the status read still reports it as failed.

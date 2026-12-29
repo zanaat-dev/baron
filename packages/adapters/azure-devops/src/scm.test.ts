@@ -662,7 +662,7 @@ describe('azure scm re-queue stale checks', () => {
       listed(evaluation('e1', 'rejected', true, 'Required reviewers'), evaluation('e2', 'expired')),
     );
     mocks.requeueEvaluation
-      .mockResolvedValueOnce({ statusCode: 400, result: null })
+      .mockRejectedValueOnce(Object.assign(new Error('Failed request: (400)'), { statusCode: 400 }))
       .mockResolvedValueOnce({ statusCode: 200, result: {} });
     expect(await transport().requeueStaleChecks('9')).toEqual(['Build']);
   });
@@ -673,10 +673,26 @@ describe('azure scm re-queue stale checks', () => {
     );
     mocks.requeueEvaluation
       .mockResolvedValueOnce({ statusCode: 200, result: {} })
-      .mockResolvedValueOnce({ statusCode: 403, result: null });
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Failed request: (403)'), { statusCode: 403 }),
+      );
     await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
       code: 'REQUEUE_REFUSED',
       message: expect.stringContaining('Queued: Build'),
     });
+  });
+
+  it('keeps going past a refusal that throws, and reports a network failure by its message', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(evaluation('e1', 'expired', true, 'First'), evaluation('e2', 'expired')),
+    );
+    mocks.requeueEvaluation
+      .mockRejectedValueOnce(new Error('socket hang up'))
+      .mockResolvedValueOnce({ statusCode: 200, result: {} });
+    await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
+      code: 'REQUEUE_REFUSED',
+      message: expect.stringMatching(/First \(socket hang up\).*Queued: Build/),
+    });
+    expect(mocks.requeueEvaluation).toHaveBeenCalledTimes(2);
   });
 });
