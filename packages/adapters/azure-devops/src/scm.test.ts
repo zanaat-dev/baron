@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getPullRequestIterations: vi.fn(),
   getPullRequestIterationChanges: vi.fn(),
   getPolicyEvaluations: vi.fn(),
+  requeueEvaluation: vi.fn(),
   connect: vi.fn(),
 }));
 
@@ -33,7 +34,9 @@ vi.mock('azure-devops-node-api', () => ({
         getPullRequestIterations: mocks.getPullRequestIterations,
         getPullRequestIterationChanges: mocks.getPullRequestIterationChanges,
       }),
-      getPolicyApi: async () => ({ rest: { get: mocks.getPolicyEvaluations } }),
+      getPolicyApi: async () => ({
+        rest: { get: mocks.getPolicyEvaluations, update: mocks.requeueEvaluation },
+      }),
     };
   }),
   getPersonalAccessTokenHandler: vi.fn(() => ({})),
@@ -592,5 +595,71 @@ describe('azure scm pull request text', () => {
     mocks.updatePullRequest.mockResolvedValue({ pullRequestId: 42, title: 'New', status: 1 });
     expect((await transport().updatePullRequest('42', { title: 'New' })).title).toBe('New');
     expect(mocks.updatePullRequest.mock.calls[0]?.[0]).toEqual({ title: 'New' });
+  });
+});
+
+describe('azure scm re-queue stale checks', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getPullRequestById.mockResolvedValue({
+      pullRequestId: 9,
+      status: 1,
+      repository: { project: { id: 'project-guid' } },
+    });
+    mocks.requeueEvaluation.mockResolvedValue({ statusCode: 200, result: {} });
+  });
+
+  const evaluation = (evaluationId: string, status: string, isEnabled = true, name = 'Build') => ({
+    evaluationId,
+    status,
+    configuration: { isEnabled, type: { displayName: name } },
+  });
+  const listed = (...value: ReturnType<typeof evaluation>[]) => ({
+    statusCode: 200,
+    result: { value },
+  });
+
+  it('re-queues the expired and the rejected evaluations, and only those', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(
+        evaluation('e1', 'expired'),
+        evaluation('e2', 'rejected', true, 'Required reviewers'),
+        evaluation('e3', 'approved'),
+        evaluation('e4', 'running'),
+        evaluation('e5', 'expired', false),
+        evaluation('e6', 'broken'),
+      ),
+    );
+    expect(await transport().requeueStaleChecks('9')).toEqual(['Build', 'Required reviewers']);
+    const urls = mocks.requeueEvaluation.mock.calls.map((call) => call[0] as string);
+    expect(urls).toHaveLength(2);
+    expect(urls[0]).toContain('/_apis/policy/evaluations/e1?api-version=7.1-preview.1');
+    expect(urls[1]).toContain('/_apis/policy/evaluations/e2?');
+  });
+
+  it('queues nothing when nothing is stale', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(listed(evaluation('e1', 'approved')));
+    expect(await transport().requeueStaleChecks('9')).toEqual([]);
+    expect(mocks.requeueEvaluation).not.toHaveBeenCalled();
+  });
+
+  it('refuses to answer "nothing stale" when the evaluations could not be read', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue({ statusCode: 404, result: null });
+    await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
+      code: 'POLICY_EVALUATIONS_UNREADABLE',
+    });
+  });
+
+  it('says so when Azure refuses a re-queue, naming what was queued before it', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(evaluation('e1', 'expired'), evaluation('e2', 'expired', true, 'Other')),
+    );
+    mocks.requeueEvaluation
+      .mockResolvedValueOnce({ statusCode: 200, result: {} })
+      .mockResolvedValueOnce({ statusCode: 403, result: null });
+    await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
+      code: 'REQUEUE_REFUSED',
+      message: expect.stringContaining('Queued before it: Build'),
+    });
   });
 });

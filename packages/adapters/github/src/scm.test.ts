@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   pullsUpdate: vi.fn(),
   listReviews: vi.fn(),
   checksListForRef: vi.fn(),
+  listSuitesForRef: vi.fn(),
+  rerequestSuite: vi.fn(),
   listWorkflowRuns: vi.fn(),
   combinedStatus: vi.fn(),
   // By default GitHub records no closing reference; a case that needs one says so.
@@ -50,7 +52,11 @@ vi.mock('octokit', () => ({
           createRef: mocks.createRef,
           listMatchingRefs: mocks.listMatchingRefs,
         },
-        checks: { listForRef: mocks.checksListForRef },
+        checks: {
+          listForRef: mocks.checksListForRef,
+          listSuitesForRef: mocks.listSuitesForRef,
+          rerequestSuite: mocks.rerequestSuite,
+        },
         actions: { listWorkflowRunsForRepo: mocks.listWorkflowRuns },
         repos: { get: vi.fn(), getCombinedStatusForRef: mocks.combinedStatus },
       },
@@ -723,5 +729,46 @@ describe('github scm setAutoComplete', () => {
       pull_number: 5,
       body: 'after review',
     });
+  });
+});
+
+describe('github scm re-queue stale checks', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.prGet.mockResolvedValue({ data: { number: 5, head: { sha: 'abc123' } } });
+    mocks.rerequestSuite.mockResolvedValue({});
+  });
+
+  const suite = (id: number, status: string, conclusion: string | null, app = `App ${id}`) => ({
+    id,
+    status,
+    conclusion,
+    app: { name: app },
+  });
+
+  it("re-requests the suites of the PR's head that ended without passing, and only those", async () => {
+    mocks.listSuitesForRef.mockResolvedValue({
+      data: {
+        check_suites: [
+          suite(1, 'completed', 'failure', 'CI'),
+          suite(2, 'completed', 'success'),
+          suite(3, 'in_progress', null),
+          suite(4, 'completed', 'timed_out', 'Lint'),
+          suite(5, 'completed', 'action_required'),
+          suite(6, 'completed', 'neutral'),
+        ],
+      },
+    });
+    expect(await transport().requeueStaleChecks('5')).toEqual(['CI', 'Lint']);
+    expect(mocks.listSuitesForRef.mock.calls[0]?.[0]).toMatchObject({ ref: 'abc123' });
+    expect(mocks.rerequestSuite.mock.calls.map((c) => c[0].check_suite_id)).toEqual([1, 4]);
+  });
+
+  it('queues nothing when nothing failed', async () => {
+    mocks.listSuitesForRef.mockResolvedValue({
+      data: { check_suites: [suite(2, 'completed', 'success')] },
+    });
+    expect(await transport().requeueStaleChecks('5')).toEqual([]);
+    expect(mocks.rerequestSuite).not.toHaveBeenCalled();
   });
 });

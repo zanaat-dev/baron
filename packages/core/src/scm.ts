@@ -22,6 +22,12 @@ export interface ScmCapabilities {
    * auto-merge. Same semantic, so Baron exposes one switch.
    */
   autoComplete: boolean;
+  /**
+   * A pull request's stale checks can be queued again without pushing a commit: Azure re-queues
+   * branch-policy evaluations that expired or were rejected, GitHub re-requests the check suites of
+   * the head commit that did not pass.
+   */
+  requeueChecks: boolean;
 }
 
 export type ScmCapabilityName = keyof ScmCapabilities;
@@ -370,6 +376,16 @@ export interface AutoCompleteResult {
 /** The provider did not arm (or disarm) the pull request; the message carries its reason. */
 export const AUTO_COMPLETE_REFUSED = 'AUTO_COMPLETE_REFUSED';
 
+/** What re-queuing a pull request's stale checks did. */
+export interface RequeueResult {
+  readonly pullRequestId: string;
+  /**
+   * The checks that were queued again, by the provider's name for them. Empty means nothing was
+   * stale (or, under a `degrade` policy, that the provider cannot do it): never "everything passed".
+   */
+  readonly requeued: readonly string[];
+}
+
 /** New values for a pull request's own text. A field left out keeps its value. */
 export interface PullRequestUpdate {
   readonly title?: string | undefined;
@@ -505,6 +521,12 @@ export interface ScmTransport {
     pullRequestId: string,
     options: MergeOptions & { readonly enabled: boolean },
   ): Promise<AutoCompleteResult>;
+  /**
+   * Queue the PR's stale checks again and return their names; none stale is an empty list, not an
+   * error, so a caller can re-queue on every poll. Never called on a provider whose manifest lacks
+   * `requeueChecks`.
+   */
+  requeueStaleChecks(pullRequestId: string): Promise<readonly string[]>;
   /** Write the given fields; text the provider cannot hold must throw, never be cut. */
   updatePullRequest(pullRequestId: string, update: PullRequestUpdate): Promise<NativePullRequest>;
   /**
@@ -549,6 +571,11 @@ export interface ScmPort {
     pullRequestId: string,
     options?: AutoCompleteOptions,
   ): Promise<AutoCompleteResult>;
+  /**
+   * Queue a PR's stale checks again: an expired Azure policy never re-runs by itself, and a GitHub
+   * check suite that failed on a flake needs a nudge. Safe to repeat.
+   */
+  requeueChecks(pullRequestId: string): Promise<RequeueResult>;
   /** Change a PR's title and/or description. */
   updatePr(pullRequestId: string, update: PullRequestUpdate): Promise<PullRequest>;
   /**
@@ -705,6 +732,21 @@ export class BaseScmAdapter implements ScmPort {
       );
     }
     return result;
+  }
+
+  async requeueChecks(pullRequestId: string): Promise<RequeueResult> {
+    if (!this.manifest.scm.requeueChecks) {
+      resolveCapabilityGap(
+        false,
+        'requeueChecks',
+        this.manifest.provider,
+        this.gapPolicy,
+        this.logger,
+      );
+      // 'error' already threw; otherwise nothing was queued, and the answer says so.
+      return { pullRequestId, requeued: [] };
+    }
+    return { pullRequestId, requeued: await this.transport.requeueStaleChecks(pullRequestId) };
   }
 
   async updatePr(pullRequestId: string, update: PullRequestUpdate): Promise<PullRequest> {

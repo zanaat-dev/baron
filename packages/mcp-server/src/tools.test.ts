@@ -691,6 +691,21 @@ describe('callScmTool', () => {
     expect((await call(SCM_TOOL_NAMES.prUpdate, { ...id, title: 'New' })).title).toBe('New');
   });
 
+  it('pr_requeue_checks names the stale checks it queued and finds none the second time', async () => {
+    const port = scmPort();
+    const pr = parse(
+      (await callScmTool(port, SCM_TOOL_NAMES.prCreate, { title: 'PR', sourceBranch: 'feature/q' }))
+        .content[0]?.text ?? '{}',
+    );
+    const requeue = async () =>
+      parse(
+        (await callScmTool(port, SCM_TOOL_NAMES.prRequeueChecks, { pullRequestId: pr.id }))
+          .content[0]?.text ?? '{}',
+      );
+    expect(await requeue()).toEqual({ pullRequestId: pr.id, requeued: ['memory-build'] });
+    expect((await requeue()).requeued).toEqual([]);
+  });
+
   it('branches lists the remote branches under a prefix with their last author', async () => {
     const port = scmPort();
     for (const name of ['feature/236-b', 'feature/236-a', 'bug/7-c']) {

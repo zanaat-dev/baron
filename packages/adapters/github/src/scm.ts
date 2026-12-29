@@ -113,8 +113,22 @@ export const githubScmManifest: ScmManifest = {
     pullRequestAssignees: true,
     // "Auto-merge": enabling it is GraphQL-only (REST has no endpoint) and the repo must allow it.
     autoComplete: true,
+    // Re-requesting a check suite asks its app to run again; no new commit needed.
+    requeueChecks: true,
   },
 };
+
+/**
+ * Check-suite conclusions that are over and did not pass. `action_required` is left out: it waits
+ * for a person to approve, and asking again would only add a second prompt.
+ */
+const STALE_SUITE_CONCLUSIONS: readonly (string | null)[] = [
+  'failure',
+  'timed_out',
+  'cancelled',
+  'stale',
+  'startup_failure',
+];
 
 /**
  * Live `scm` transport over the GitHub REST API (octokit). Branches are created via the git refs
@@ -730,6 +744,30 @@ export function createGithubScmTransport(options: GithubTransportOptions): ScmTr
         draft: data.draft ?? false,
         state: data.merged ? 'merged' : data.state === 'closed' ? 'closed' : 'open',
       };
+    },
+
+    async requeueStaleChecks(pullRequestId: string): Promise<readonly string[]> {
+      const { data: pr } = await octokit.rest.pulls.get({
+        owner,
+        repo,
+        pull_number: Number(pullRequestId),
+      });
+      const { data } = await octokit.rest.checks.listSuitesForRef({
+        owner,
+        repo,
+        ref: pr.head.sha,
+        per_page: PAGE,
+      });
+      const stale = data.check_suites.filter(
+        (suite) =>
+          suite.status === 'completed' && STALE_SUITE_CONCLUSIONS.includes(suite.conclusion),
+      );
+      const queued: string[] = [];
+      for (const suite of stale) {
+        await octokit.rest.checks.rerequestSuite({ owner, repo, check_suite_id: suite.id });
+        queued.push(suite.app?.name ?? `check suite ${suite.id}`);
+      }
+      return queued;
     },
 
     async getPullRequestStatus(pullRequestId: string): Promise<PullRequestStatus> {

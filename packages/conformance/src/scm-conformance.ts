@@ -306,6 +306,33 @@ export function runScmConformance(target: ScmConformanceTarget): void {
       });
     });
 
+    it('requeueChecks queues the stale checks once and finds nothing the second time', async () => {
+      const { adapter } = target.build();
+      if (!adapter.manifest.scm.requeueChecks) return;
+      const pr = await adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/stale' });
+      const first = await adapter.requeueChecks(pr.id);
+      expect(first.pullRequestId).toBe(pr.id);
+      expect(first.requeued.length).toBeGreaterThan(0);
+      // Safe to repeat on every poll: nothing stale is an empty list, not a failure.
+      expect((await adapter.requeueChecks(pr.id)).requeued).toEqual([]);
+    });
+
+    it('requeueChecks is negotiated, never silently skipped, where the provider cannot', async () => {
+      const soft = target.build({ requeueChecks: { kind: 'degrade' } });
+      const pr = await soft.adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/q' });
+      const result = await soft.adapter.requeueChecks(pr.id);
+      if (!soft.adapter.manifest.scm.requeueChecks) {
+        expect(result.requeued).toEqual([]);
+        expect(soft.logger.entries.some((e) => e.level === 'warn')).toBe(true);
+      }
+      const strict = target.build();
+      if (!strict.adapter.manifest.scm.requeueChecks) {
+        await expect(strict.adapter.requeueChecks(pr.id)).rejects.toMatchObject({
+          capability: 'requeueChecks',
+        });
+      }
+    });
+
     it('updatePr changes what it is given and refuses to change nothing', async () => {
       const { adapter } = target.build();
       const pr = await adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/text' });

@@ -566,6 +566,21 @@ export const SCM_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     },
   },
   {
+    name: SCM_TOOL_NAMES.prRequeueChecks,
+    mutatesProvider: true,
+    description:
+      "Queue a pull request's stale checks again and return their names: Azure re-queues the " +
+      'branch-policy evaluations that expired (the target branch moved; Azure never re-runs them by ' +
+      'itself) or were rejected, GitHub re-requests the check suites of the head commit that did not ' +
+      'pass. An empty list means nothing was stale. GitHub needs a credential that may write checks.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pullRequestId'],
+      properties: { pullRequestId: { type: 'string', minLength: 1 } },
+    },
+  },
+  {
     name: SCM_TOOL_NAMES.prUpdate,
     mutatesProvider: true,
     description:
@@ -1382,6 +1397,8 @@ export function callScmTool(
           enabled: optionalBoolean(args, 'enabled') ?? true,
         }),
       );
+    case SCM_TOOL_NAMES.prRequeueChecks:
+      return run(() => port.requeueChecks(requireString(args, 'pullRequestId')));
     case SCM_TOOL_NAMES.prUpdate:
       return run(() =>
         port.updatePr(requireString(args, 'pullRequestId'), {
