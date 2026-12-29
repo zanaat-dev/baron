@@ -172,6 +172,18 @@ describe('github transport queryIssues', () => {
     expect(issues.map((i) => i.assignee)).toEqual(['kim', undefined]);
   });
 
+  it('reads who opened the issue; a deleted account leaves it absent', async () => {
+    const opened = [
+      { ...item(1, []), user: { login: 'kim' } },
+      { ...item(2, []), user: null },
+    ];
+    mocks.listForRepo.mockResolvedValue({ data: opened });
+    const issues = await createGithubTransport({ owner: 'o', repo: 'r', token: 'x' }).queryIssues(
+      {},
+    );
+    expect(issues.map((i) => i.author)).toEqual(['kim', undefined]);
+  });
+
   it("asks for '@others' as anyone and drops what is mine, also as a second assignee", async () => {
     mocks.graphql.mockResolvedValue({ viewer: { login: 'octocat' } });
     mocks.listForRepo.mockResolvedValue({

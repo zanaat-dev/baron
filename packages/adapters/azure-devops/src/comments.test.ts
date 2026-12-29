@@ -93,3 +93,18 @@ describe('azure answers with nothing', () => {
     await expectNotFound(transport().listComments('3692'), '3692');
   });
 });
+
+describe('azure identities', () => {
+  it('reads who created the item and who has it by their stable handle', async () => {
+    mocks.getWorkItem.mockResolvedValueOnce({
+      id: 7,
+      fields: {
+        'System.CreatedBy': { displayName: 'Kim', uniqueName: 'kim@example.com' },
+        'System.AssignedTo': { displayName: 'Dev', uniqueName: '' },
+      },
+    });
+    const transport = createAzureDevOpsTransport({ organization: 'o', project: 'p', token: 'x' });
+    const issue = await transport.getIssue('7');
+    expect([issue.author, issue.assignee]).toEqual(['kim@example.com', undefined]);
+  });
+});

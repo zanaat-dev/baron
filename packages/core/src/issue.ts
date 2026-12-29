@@ -23,6 +23,11 @@ export interface Issue {
   readonly parentId?: string | undefined;
   readonly labels: readonly string[];
   /** Provider-native user handle of the assignee (Azure: email; GitHub: login), if any. */
+  /**
+   * Who opened the item, in the same form as `assignee` and `whoAmI`. On a tracker anyone can write
+   * to, it is what tells a maintainer's item from a stranger's. Absent when the provider does not say.
+   */
+  readonly author?: string | undefined;
   readonly assignee?: string | undefined;
   /** The item's iteration/sprint path (Azure `System.IterationPath`), when the provider has sprints. */
   readonly iteration?: string | undefined;

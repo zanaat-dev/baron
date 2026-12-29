@@ -49,7 +49,7 @@ export interface JiraTransportOptions {
 }
 
 /** The field set every read asks for, so one parser serves create, get, update and search. */
-const ISSUE_FIELDS = 'summary,description,status,issuetype,parent,labels,assignee';
+const ISSUE_FIELDS = 'summary,description,status,issuetype,parent,labels,assignee,creator';
 
 /** Sprints live on the Jira Software API, under a different prefix on the same host. */
 const AGILE_PREFIX = '/rest/agile/1.0';
@@ -74,6 +74,14 @@ interface JiraUser {
   emailAddress?: string | null;
 }
 
+/**
+ * The email when the site shows it; Atlassian's privacy controls can hide it, and then the display
+ * name is the only handle a person would recognise.
+ */
+function handleOf(user: JiraUser | null | undefined): string | undefined {
+  return user?.emailAddress ?? user?.displayName ?? undefined;
+}
+
 interface JiraIssue {
   id: string;
   key: string;
@@ -85,6 +93,8 @@ interface JiraIssue {
     parent?: { id: string; key: string } | null;
     labels?: string[] | null;
     assignee?: JiraUser | null;
+    /** Who created it. The reporter is a field anyone with edit rights can change. */
+    creator?: JiraUser | null;
     /** The sprint custom field, under whatever id this site gave it. */
     [custom: string]: unknown;
   };
@@ -196,10 +206,8 @@ export function createJiraTransport(opts: JiraTransportOptions): IssuesTransport
     discriminator: issue.fields.status.name,
     parentId: issue.fields.parent?.key ?? undefined,
     labels: issue.fields.labels ?? [],
-    // The email when the site shows it; Atlassian's privacy controls can hide it, and then the
-    // display name is the only handle a person would recognise.
-    assignee:
-      issue.fields.assignee?.emailAddress ?? issue.fields.assignee?.displayName ?? undefined,
+    author: handleOf(issue.fields.creator),
+    assignee: handleOf(issue.fields.assignee),
     iteration: currentSprintName(issue, field),
     url: `${site}/browse/${issue.key}`,
   });

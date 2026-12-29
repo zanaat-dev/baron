@@ -451,6 +451,14 @@ export function runIssuesConformance(target: IssuesConformanceTarget): void {
       });
     });
 
+    it('reads who opened the item, in the form whoAmI() answers in', async () => {
+      const { adapter } = target.build({});
+      const { id } = await adapter.create({ title: 'opened by me', typeRole: 'task' });
+      const me = await adapter.whoAmI();
+      expect((await adapter.get(id)).author).toBe(me);
+      expect((await adapter.query({})).find((i) => i.id === id)?.author).toBe(me);
+    });
+
     describe('assignment handling per manifest + policy', () => {
       it('assigns natively, or negotiates the gap (degrade warns, strict errors)', async () => {
         const probe = target.build({});
