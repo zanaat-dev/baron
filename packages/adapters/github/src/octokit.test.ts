@@ -4,7 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ before: vi.fn(), error: vi.fn() }));
 
 vi.mock('octokit', () => ({
-  Octokit: vi.fn(() => ({ hook: { before: mocks.before, error: mocks.error } })),
+  // biome-ignore lint/complexity/useArrowFunction: vitest 4 calls a mocked class with new, and an arrow function cannot be constructed
+  Octokit: vi.fn(function () {
+    return { hook: { before: mocks.before, error: mocks.error } };
+  }),
 }));
 
 const { GITHUB_API_VERSION, acceptedPermission, createGithubOctokit } = await import(

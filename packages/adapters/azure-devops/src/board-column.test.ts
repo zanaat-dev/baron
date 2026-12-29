@@ -14,19 +14,22 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('azure-devops-node-api', () => ({
-  WebApi: vi.fn(() => ({
-    getWorkItemTrackingApi: async () => ({
-      getWorkItem: mocks.getWorkItem,
-      updateWorkItem: mocks.updateWorkItem,
-    }),
-    getWorkApi: async () => ({
-      getColumns: mocks.getColumns,
-      getTeamIterations: mocks.getTeamIterations,
-      updateWorkItemColumn: mocks.updateWorkItemColumn,
-      getBoards: mocks.getBoards,
-      getBoard: mocks.getBoard,
-    }),
-  })),
+  // biome-ignore lint/complexity/useArrowFunction: vitest 4 calls a mocked class with new, and an arrow function cannot be constructed
+  WebApi: vi.fn(function () {
+    return {
+      getWorkItemTrackingApi: async () => ({
+        getWorkItem: mocks.getWorkItem,
+        updateWorkItem: mocks.updateWorkItem,
+      }),
+      getWorkApi: async () => ({
+        getColumns: mocks.getColumns,
+        getTeamIterations: mocks.getTeamIterations,
+        updateWorkItemColumn: mocks.updateWorkItemColumn,
+        getBoards: mocks.getBoards,
+        getBoard: mocks.getBoard,
+      }),
+    };
+  }),
   getPersonalAccessTokenHandler: vi.fn(() => ({})),
 }));
 

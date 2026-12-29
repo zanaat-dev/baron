@@ -11,15 +11,18 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('octokit', () => ({
-  Octokit: vi.fn(() => ({
-    // The real client carries hooks; the factory installs a version hook and, for a bound port,
-    // a permission-error hook on it.
-    hook: { before: vi.fn(), error: vi.fn() },
-    rest: {
-      issues: { update: mocks.update, get: mocks.get, addLabels: mocks.addLabels },
-      users: { getAuthenticated: mocks.getAuthenticated },
-    },
-  })),
+  // biome-ignore lint/complexity/useArrowFunction: vitest 4 calls a mocked class with new, and an arrow function cannot be constructed
+  Octokit: vi.fn(function () {
+    return {
+      // The real client carries hooks; the factory installs a version hook and, for a bound port,
+      // a permission-error hook on it.
+      hook: { before: vi.fn(), error: vi.fn() },
+      rest: {
+        issues: { update: mocks.update, get: mocks.get, addLabels: mocks.addLabels },
+        users: { getAuthenticated: mocks.getAuthenticated },
+      },
+    };
+  }),
 }));
 
 const { createGithubTransport } = await import('./transport.js');

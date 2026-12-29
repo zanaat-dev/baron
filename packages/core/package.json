@@ -23,6 +23,9 @@
     "build": "tsup src/index.ts --format esm --dts --clean",
     "typecheck": "tsc --noEmit"
   },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  },
   "description": "Baron core: capability-port contracts, the semantic role layer, and adapter base classes.",
   "keywords": ["baron", "ai-agents", "mcp", "work-orchestration", "devops", "ports", "roles"],
   "author": "Baron contributors",

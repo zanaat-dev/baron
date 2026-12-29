@@ -24,24 +24,27 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('octokit', () => ({
-  Octokit: vi.fn(() => ({
-    // The real client carries hooks; the factory installs a version hook and, for a bound port,
-    // a permission-error hook on it.
-    hook: { before: vi.fn(), error: vi.fn() },
-    graphql: mocks.graphql,
-    rest: {
-      pulls: {
-        create: mocks.create,
-        get: mocks.prGet,
-        list: mocks.prList,
-        listReviews: mocks.listReviews,
+  // biome-ignore lint/complexity/useArrowFunction: vitest 4 calls a mocked class with new, and an arrow function cannot be constructed
+  Octokit: vi.fn(function () {
+    return {
+      // The real client carries hooks; the factory installs a version hook and, for a bound port,
+      // a permission-error hook on it.
+      hook: { before: vi.fn(), error: vi.fn() },
+      graphql: mocks.graphql,
+      rest: {
+        pulls: {
+          create: mocks.create,
+          get: mocks.prGet,
+          list: mocks.prList,
+          listReviews: mocks.listReviews,
+        },
+        git: { getRef: mocks.getRef, createRef: mocks.createRef },
+        checks: { listForRef: mocks.checksListForRef },
+        actions: { listWorkflowRunsForRepo: mocks.listWorkflowRuns },
+        repos: { get: vi.fn(), getCombinedStatusForRef: mocks.combinedStatus },
       },
-      git: { getRef: mocks.getRef, createRef: mocks.createRef },
-      checks: { listForRef: mocks.checksListForRef },
-      actions: { listWorkflowRunsForRepo: mocks.listWorkflowRuns },
-      repos: { get: vi.fn(), getCombinedStatusForRef: mocks.combinedStatus },
-    },
-  })),
+    };
+  }),
 }));
 
 const { createGithubScmTransport } = await import('./scm.js');
