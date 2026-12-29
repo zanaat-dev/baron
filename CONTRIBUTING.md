@@ -87,15 +87,15 @@ contribution remains available to you and to everyone else under Apache-2.0.
 
 ### How you agree
 
-Opening your first pull request starts a bot that asks you to post one line as a comment:
+Your first pull request fails its **CLA** check until you post this line as a comment on it:
 
 ```
 I have read the contribution terms and I hereby sign them
 ```
 
 Your signature is recorded in [`.github/cla-signatures.json`](./.github/cla-signatures.json) with a
-timestamp and covers every contribution you make afterwards — you are asked once. Until it is
-recorded, the pull request is blocked.
+timestamp and covers every contribution you make afterwards — you are asked once. The check then runs
+again by itself. Everybody who wrote a commit in the pull request signs, not only who opened it.
 
 > **Note (pending formal review).** These terms are a lightweight, good-faith starting point so the
 > project's licensing model stays intact from the first contribution. They are **not legal advice**
