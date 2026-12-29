@@ -1,3 +1,4 @@
+import { BaronError } from './errors.js';
 import { type Logger, silentLogger } from './logger.js';
 import { type GapPolicy, resolveCapabilityGap } from './policy.js';
 
@@ -73,6 +74,53 @@ export interface PullRequest {
    * before merging both providers report a trial merge that no target-branch build ever runs on.
    */
   readonly mergeSha?: string | undefined;
+  /** Who opened it, as the provider names people (GitHub login, Azure unique name). Set by `listPrs`. */
+  readonly author?: string | undefined;
+  /**
+   * Whether the source branch lives in a fork. Set by `listPrs`: a fork's `main` is not this
+   * repository's `main`, so a caller matching PRs to branches by name has to leave these out.
+   */
+  readonly fromFork?: boolean | undefined;
+}
+
+/** What `scm.pr.list` searches by. */
+export interface PullRequestQuery {
+  /** Lifecycle to list. Defaults to `open`. */
+  readonly state?: PrStateFilter | undefined;
+  /** Only pull requests into this branch. */
+  readonly targetBranch?: string | undefined;
+  /** At most this many, newest first. Defaults to {@link PR_LIST_DEFAULT_LIMIT}. */
+  readonly limit?: number | undefined;
+}
+
+export const PR_LIST_DEFAULT_LIMIT = 100;
+export const PR_LIST_MAX_LIMIT = 1000;
+
+/**
+ * A list of pull requests. `truncated` says that more matched than are here: a caller deciding "no
+ * open PR touches this file" from a cut list would be wrong, so the cut is always reported.
+ */
+export interface PullRequestList {
+  readonly pullRequests: readonly PullRequest[];
+  readonly truncated: boolean;
+}
+
+/** How a pull request changes a file. `unknown` is a kind of change Baron has no name for. */
+export const FILE_CHANGES = ['added', 'modified', 'deleted', 'renamed', 'unknown'] as const;
+export type FileChange = (typeof FILE_CHANGES)[number];
+
+export interface ChangedFile {
+  /** Path from the repository root, without a leading slash. */
+  readonly path: string;
+  readonly change: FileChange;
+  /** Where a renamed file was before. Two PRs collide on the old path as well as on the new one. */
+  readonly previousPath?: string | undefined;
+}
+
+/** The files a pull request changes against its target. `truncated`: see {@link PullRequestList}. */
+export interface ChangedFiles {
+  readonly files: readonly ChangedFile[];
+  readonly truncated: boolean;
 }
 
 /** A normalized PR discussion thread reference. */
@@ -183,6 +231,22 @@ export interface NativePullRequest {
    * merged PR (see {@link PullRequest.mergeSha}).
    */
   readonly mergeSha?: string | undefined;
+  /** See {@link PullRequest.author}. */
+  readonly author?: string | undefined;
+  /** See {@link PullRequest.fromFork}. */
+  readonly fromFork?: boolean | undefined;
+}
+
+/** The query as the transport gets it: every default already filled in by the port. */
+export interface NativePullRequestQuery {
+  readonly state: PrStateFilter;
+  readonly targetBranch?: string | undefined;
+  readonly limit: number;
+}
+
+export interface NativePullRequestList {
+  readonly pullRequests: readonly NativePullRequest[];
+  readonly truncated: boolean;
 }
 
 export interface NativeThread {
@@ -355,6 +419,13 @@ export interface ScmTransport {
     sourceBranch: string,
     stateFilter: PrStateFilter,
   ): Promise<NativePullRequest | undefined>;
+  /**
+   * The repository's PRs matching the query, newest first, at most `limit`. Must page as far as the
+   * limit asks, and must say `truncated` when it stopped before the end.
+   */
+  listPullRequests(query: NativePullRequestQuery): Promise<NativePullRequestList>;
+  /** Every file the PR changes against its target, `truncated` when the provider would not list them all. */
+  listPullRequestFiles(pullRequestId: string): Promise<ChangedFiles>;
 }
 
 /** The normalized primitive surface the core exposes for the `scm` port. */
@@ -376,6 +447,13 @@ export interface ScmPort {
    * open PR); `merged` is the drift probe (did this branch land while its item stayed in progress?).
    */
   prForBranch(sourceBranch: string, stateFilter?: PrStateFilter): Promise<PullRequest | undefined>;
+  /**
+   * The repository's pull requests, newest first (default: the open ones). `mergeSha` is not part of
+   * a list: some providers need a call per PR for it, so read it with `prForBranch`.
+   */
+  listPrs(query?: PullRequestQuery): Promise<PullRequestList>;
+  /** The files a PR changes: what an orchestrator compares to keep two items off the same file. */
+  prFiles(pullRequestId: string): Promise<ChangedFiles>;
 }
 
 /**
@@ -507,6 +585,34 @@ export class BaseScmAdapter implements ScmPort {
   ): Promise<PullRequest | undefined> {
     const native = await this.transport.findPullRequestByBranch(sourceBranch, stateFilter);
     return native === undefined ? undefined : this.toPullRequest(native);
+  }
+
+  async listPrs(query: PullRequestQuery = {}): Promise<PullRequestList> {
+    const limit = query.limit ?? PR_LIST_DEFAULT_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > PR_LIST_MAX_LIMIT) {
+      throw new BaronError(
+        `'limit' must be a whole number from 1 to ${PR_LIST_MAX_LIMIT}, got ${limit}.`,
+        'INVALID_LIMIT',
+      );
+    }
+    const native = await this.transport.listPullRequests({
+      state: query.state ?? 'open',
+      targetBranch: query.targetBranch,
+      limit,
+    });
+    return {
+      pullRequests: native.pullRequests.map((pr) => ({
+        ...this.toPullRequest(pr),
+        mergeSha: undefined,
+        author: pr.author,
+        fromFork: pr.fromFork ?? false,
+      })),
+      truncated: native.truncated,
+    };
+  }
+
+  prFiles(pullRequestId: string): Promise<ChangedFiles> {
+    return this.transport.listPullRequestFiles(pullRequestId);
   }
 
   async addPullRequestThread(pullRequestId: string, body: string): Promise<PullRequestThread> {

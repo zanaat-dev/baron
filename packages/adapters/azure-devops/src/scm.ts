@@ -1,7 +1,10 @@
 import {
   BaronError,
   BaseScmAdapter,
+  type ChangedFile,
+  type ChangedFiles,
   type CheckSummary,
+  type FileChange,
   type GapPolicy,
   type Logger,
   type MergeOptions,
@@ -11,6 +14,8 @@ import {
   type NativeBranch,
   type NativePullRequest,
   type NativePullRequestInput,
+  type NativePullRequestList,
+  type NativePullRequestQuery,
   type NativeThread,
   type PrState,
   type PrStateFilter,
@@ -27,6 +32,7 @@ import {
   GitPullRequestMergeStrategy,
   GitRefUpdateStatus,
   PullRequestAsyncStatus,
+  VersionControlChangeType,
 } from 'azure-devops-node-api/interfaces/GitInterfaces.js';
 import { AZURE_DEVOPS_PROVIDER } from './provider.js';
 
@@ -132,6 +138,20 @@ function toMergeability(status: PullRequestAsyncStatus | undefined): Mergeabilit
     default:
       return 'unknown';
   }
+}
+
+const PR_PAGE = 100;
+/** Azure returns at most 2000 changes in one answer and names where the next one starts. */
+const CHANGES_PAGE = 2000;
+
+/** Azure's change flags -> the normalized change. They combine (a rename with an edit is 10). */
+function toFileChange(type: VersionControlChangeType | undefined): FileChange {
+  const has = (flag: VersionControlChangeType): boolean => ((type ?? 0) & flag) !== 0;
+  if (has(VersionControlChangeType.Delete)) return 'deleted';
+  if (has(VersionControlChangeType.Rename)) return 'renamed';
+  if (has(VersionControlChangeType.Add)) return 'added';
+  if (has(VersionControlChangeType.Edit)) return 'modified';
+  return 'unknown';
 }
 
 /** Normalized state filter -> the Azure PR status to search by. `all` searches every status. */
@@ -467,6 +487,92 @@ export function createAzureDevOpsScmTransport(
         state: toPrState(pr.status),
         mergeSha: pr.lastMergeCommit?.commitId,
       };
+    },
+
+    async listPullRequests(query: NativePullRequestQuery): Promise<NativePullRequestList> {
+      const git = await api();
+      const strip = (ref: string | undefined): string =>
+        ref?.startsWith(REFS_HEADS) ? ref.slice(REFS_HEADS.length) : (ref ?? '');
+      const found: NativePullRequest[] = [];
+      for (;;) {
+        // One more than asked is what tells a full list from a cut one.
+        const top = Math.min(PR_PAGE, query.limit + 1 - found.length);
+        const page = await git.getPullRequests(
+          repository,
+          {
+            status: toAzureStatusFilter(query.state),
+            ...(query.targetBranch !== undefined
+              ? { targetRefName: `${REFS_HEADS}${query.targetBranch}` }
+              : {}),
+          },
+          project,
+          undefined,
+          found.length,
+          top,
+        );
+        for (const pr of page) {
+          const id = String(pr.pullRequestId);
+          found.push({
+            id,
+            number: id,
+            title: pr.title ?? '',
+            url: prWebUrl(id),
+            sourceBranch: strip(pr.sourceRefName),
+            targetBranch: strip(pr.targetRefName),
+            draft: pr.isDraft ?? false,
+            state: toPrState(pr.status),
+            author: pr.createdBy?.uniqueName ?? pr.createdBy?.displayName,
+            fromFork: pr.forkSource != null,
+          });
+        }
+        if (found.length > query.limit)
+          return { pullRequests: found.slice(0, query.limit), truncated: true };
+        if (page.length < top) return { pullRequests: found, truncated: false };
+      }
+    },
+
+    async listPullRequestFiles(pullRequestId: string): Promise<ChangedFiles> {
+      const git = await api();
+      const id = Number(pullRequestId);
+      // An iteration is a push. The last one compared with 0 is the whole PR against its merge base;
+      // compared with the one before, it would be that push alone.
+      const iterations = await git.getPullRequestIterations(repository, id, project);
+      const last = Math.max(0, ...iterations.map((iteration) => iteration.id ?? 0));
+      if (last === 0) {
+        throw new BaronError(
+          `Azure DevOps lists no iteration for pull request ${pullRequestId}, so its files cannot be read.`,
+          'PR_FILES_UNREADABLE',
+        );
+      }
+      const files: ChangedFile[] = [];
+      for (let skip = 0; ; ) {
+        const page = await git.getPullRequestIterationChanges(
+          repository,
+          id,
+          last,
+          project,
+          CHANGES_PAGE,
+          skip,
+          0,
+        );
+        for (const entry of page.changeEntries ?? []) {
+          // A deleted file has no new path: its item is empty and the old path is all there is.
+          const raw = entry.item?.path ?? entry.originalPath ?? entry.sourceServerItem;
+          if (raw === undefined || entry.item?.isFolder === true) continue;
+          const change = toFileChange(entry.changeType);
+          const previous = entry.originalPath ?? entry.sourceServerItem;
+          files.push({
+            path: raw.replace(/^\//, ''),
+            change,
+            ...(change === 'renamed' && previous !== undefined
+              ? { previousPath: previous.replace(/^\//, '') }
+              : {}),
+          });
+        }
+        const next = page.nextSkip ?? 0;
+        if (next <= skip) return { files, truncated: false };
+        skip = next;
+      }
     },
 
     async markPullRequestReady(pullRequestId: string): Promise<NativePullRequest> {

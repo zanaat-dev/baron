@@ -28,6 +28,8 @@ export const SCM_TOOL_NAMES = {
   prThread: 'baron_scm_pr_thread',
   prStatus: 'baron_scm_pr_status',
   prForBranch: 'baron_scm_pr_for_branch',
+  prList: 'baron_scm_pr_list',
+  prFiles: 'baron_scm_pr_files',
   prReady: 'baron_scm_pr_ready',
   prMerge: 'baron_scm_pr_merge',
 } as const;

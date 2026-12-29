@@ -49,6 +49,12 @@ const transport: ScmTransport = {
   async mergePullRequest(pullRequestId: string) {
     return { pullRequestId, sha: `merge-${pullRequestId}` };
   },
+  async listPullRequests() {
+    return { pullRequests: [], truncated: false };
+  },
+  async listPullRequestFiles() {
+    return { files: [], truncated: false };
+  },
   async getPullRequestStatus(pullRequestId: string) {
     return {
       id: pullRequestId,
@@ -167,6 +173,35 @@ describe('BaseScmAdapter prForBranch', () => {
   it('returns undefined when the branch has no matching PR', async () => {
     const adapter = new BaseScmAdapter(withDraft, transport);
     expect(await adapter.prForBranch('feature/none')).toBeUndefined();
+  });
+});
+
+describe('BaseScmAdapter listPrs', () => {
+  it('fills in the defaults, drops the merge commit and never leaves fromFork open', async () => {
+    const asked: unknown[] = [];
+    const adapter = new BaseScmAdapter(withDraft, {
+      ...transport,
+      async listPullRequests(query) {
+        asked.push(query);
+        const pr = { id: '1', title: 't', sourceBranch: 'a', targetBranch: 'main', draft: false };
+        return {
+          pullRequests: [{ ...pr, state: 'merged' as const, mergeSha: 'abc', author: 'kim' }],
+          truncated: true,
+        };
+      },
+    });
+    const list = await adapter.listPrs();
+    expect(asked).toEqual([{ state: 'open', targetBranch: undefined, limit: 100 }]);
+    expect(list.truncated).toBe(true);
+    expect(list.pullRequests[0]).toMatchObject({ author: 'kim', fromFork: false });
+    expect(list.pullRequests[0]?.mergeSha).toBeUndefined();
+  });
+
+  it('refuses a limit that is not a whole number in range before asking the provider', async () => {
+    const adapter = new BaseScmAdapter(withDraft, transport);
+    for (const limit of [0, 1.5, 1001, Number.NaN]) {
+      await expect(adapter.listPrs({ limit })).rejects.toMatchObject({ code: 'INVALID_LIMIT' });
+    }
   });
 });
 

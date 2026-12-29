@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   createRef: vi.fn(),
   prGet: vi.fn(),
   prList: vi.fn(),
+  listFiles: vi.fn(),
   listReviews: vi.fn(),
   checksListForRef: vi.fn(),
   listWorkflowRuns: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('octokit', () => ({
           create: mocks.create,
           get: mocks.prGet,
           list: mocks.prList,
+          listFiles: mocks.listFiles,
           listReviews: mocks.listReviews,
         },
         git: { getRef: mocks.getRef, createRef: mocks.createRef },
@@ -467,5 +469,95 @@ describe('github scm findPullRequestByBranch', () => {
     const pr = await transport().findPullRequestByBranch('task/237-x', 'open');
     expect(pr).toMatchObject({ state: 'open', mergeSha: undefined });
     expect(mocks.graphql).not.toHaveBeenCalled();
+  });
+});
+
+describe('github scm listPullRequests', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const pr = (number: number, over: Record<string, unknown> = {}) => ({
+    number,
+    title: `PR ${number}`,
+    html_url: `https://example.test/pull/${number}`,
+    state: 'open',
+    merged_at: null,
+    draft: false,
+    user: { login: 'kim' },
+    head: { ref: `feature/${number}`, repo: { full_name: 'o/r' } },
+    base: { ref: 'main', repo: { full_name: 'o/r' } },
+    ...over,
+  });
+  const page = (from: number, count: number) => ({
+    data: Array.from({ length: count }, (_, i) => pr(from - i)),
+  });
+
+  it('reads every page and says the list is whole', async () => {
+    mocks.prList.mockResolvedValueOnce(page(130, 100)).mockResolvedValueOnce(page(30, 30));
+    const list = await transport().listPullRequests({ state: 'open', limit: 1000 });
+    expect(list.pullRequests).toHaveLength(130);
+    expect(list.truncated).toBe(false);
+    expect(mocks.prList.mock.calls.map(([q]) => q.page)).toEqual([1, 2]);
+    expect(list.pullRequests[0]).toMatchObject({ author: 'kim', fromFork: false, state: 'open' });
+  });
+
+  it('is cut only when one more matches, not when exactly the limit does', async () => {
+    mocks.prList.mockResolvedValue(page(3, 3));
+    const list = (limit: number) => transport().listPullRequests({ state: 'open', limit });
+    expect(await list(3)).toMatchObject({ truncated: false });
+    expect(await list(2)).toMatchObject({ truncated: true, pullRequests: { length: 2 } });
+  });
+
+  it('tells merged from closed, which GitHub lists as one', async () => {
+    const merged = pr(2, { state: 'closed', merged_at: '2026-10-12T09:53:06Z' });
+    mocks.prList.mockResolvedValue({ data: [merged, pr(1, { state: 'closed' })] });
+    const numbers = async (state: 'merged' | 'closed') =>
+      (await transport().listPullRequests({ state, limit: 10 })).pullRequests.map((p) => p.number);
+    expect(await numbers('merged')).toEqual(['2']);
+    expect(await numbers('closed')).toEqual(['1']);
+    expect(mocks.prList.mock.calls[0]?.[0].state).toBe('closed');
+    // A merge commit costs a call per PR, so a list never asks for it.
+    expect(mocks.graphql).not.toHaveBeenCalled();
+  });
+
+  it("marks a fork's pull request, also when the fork is gone", async () => {
+    const fork = pr(2, { head: { ref: 'main', repo: { full_name: 'someone/r' } } });
+    mocks.prList.mockResolvedValue({ data: [fork, pr(1, { head: { ref: 'main', repo: null } })] });
+    const list = await transport().listPullRequests({ state: 'open', limit: 10 });
+    expect(list.pullRequests.map((p) => p.fromFork)).toEqual([true, true]);
+  });
+});
+
+describe('github scm listPullRequestFiles', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('normalizes the change and keeps the old path of a renamed file', async () => {
+    mocks.listFiles.mockResolvedValue({
+      data: [
+        { filename: 'a.ts', status: 'added' },
+        { filename: 'b.ts', status: 'removed' },
+        { filename: 'new.ts', status: 'renamed', previous_filename: 'old.ts' },
+        { filename: 'c.ts', status: 'something-new' },
+      ],
+    });
+    expect(await transport().listPullRequestFiles('7')).toEqual({
+      files: [
+        { path: 'a.ts', change: 'added' },
+        { path: 'b.ts', change: 'deleted' },
+        { path: 'new.ts', change: 'renamed', previousPath: 'old.ts' },
+        { path: 'c.ts', change: 'unknown' },
+      ],
+      truncated: false,
+    });
+  });
+
+  it("stops at GitHub's own limit of 3000 files and says so", async () => {
+    const full = {
+      data: Array.from({ length: 100 }, (_, i) => ({ filename: `${i}`, status: 'modified' })),
+    };
+    mocks.listFiles.mockResolvedValue(full);
+    const { files, truncated } = await transport().listPullRequestFiles('7');
+    expect(files).toHaveLength(3000);
+    expect(truncated).toBe(true);
+    expect(mocks.listFiles).toHaveBeenCalledTimes(30);
   });
 });
