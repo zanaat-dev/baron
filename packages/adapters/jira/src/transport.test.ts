@@ -81,7 +81,7 @@ describe('the Jira transport speaks REST v2 the way Jira expects', () => {
     // id the catalogue gave it.
     const read = sent.find((s) => s.url.includes('/issue/'));
     expect(read?.url).toBe(
-      `https://acme.atlassian.net/rest/api/2/issue/PROJ-1?fields=summary,description,status,issuetype,parent,labels,assignee,${SPRINT_FIELD}`,
+      `https://acme.atlassian.net/rest/api/2/issue/PROJ-1?fields=summary,description,status,issuetype,parent,labels,assignee,creator,${SPRINT_FIELD}`,
     );
     expect(read?.headers.authorization).toBe(
       `Basic ${Buffer.from('dev@acme.test:tok').toString('base64')}`,
@@ -242,6 +242,7 @@ describe('the Jira transport speaks REST v2 the way Jira expects', () => {
       {
         body: issue('PROJ-1', 'To Do', {
           assignee: { accountId: 'acc-1', emailAddress: 'dev@acme.test' },
+          creator: { accountId: 'acc-2', displayName: 'Kim' },
         }),
       },
     ]);
@@ -250,6 +251,7 @@ describe('the Jira transport speaks REST v2 the way Jira expects', () => {
     expect(sent[1]?.body).toEqual({ accountId: 'acc-1' });
     // The handle read back is the one currentUser() reports, so the two compare equal.
     expect(assigned.assignee).toBe('dev@acme.test');
+    expect(assigned.author).toBe('Kim');
     expect(
       await transport([
         { body: { accountId: 'acc-1', emailAddress: 'dev@acme.test' } },

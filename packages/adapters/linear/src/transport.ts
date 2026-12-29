@@ -51,6 +51,7 @@ const ISSUE_FIELDS = `
   state { id name type }
   team { id key }
   parent { id }
+  creator { id displayName email }
   assignee { id displayName email }
   cycle { id name }
   labels { nodes { id name } }
@@ -65,6 +66,8 @@ interface GqlIssue {
   state: { id: string; name: string; type: string };
   team: { id: string; key: string };
   parent?: { id: string } | null;
+  /** Null for an item an integration or a deleted user created. */
+  creator?: { id: string; displayName?: string | null; email?: string | null } | null;
   assignee?: { id: string; displayName?: string | null; email?: string | null } | null;
   cycle?: { id: string; name?: string | null } | null;
   labels: { nodes: Array<{ id: string; name: string }> };
@@ -156,6 +159,7 @@ export function createLinearTransport(opts: LinearTransportOptions): IssuesTrans
     scope: issue.team.key,
     parentId: issue.parent?.id ?? undefined,
     labels: issue.labels.nodes.map((label) => label.name),
+    author: issue.creator?.email ?? issue.creator?.displayName ?? undefined,
     assignee: issue.assignee?.email ?? issue.assignee?.displayName ?? undefined,
     iteration: issue.cycle?.name ?? undefined,
     url: issue.url ?? undefined,

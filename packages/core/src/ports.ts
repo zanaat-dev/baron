@@ -81,6 +81,7 @@ export interface NativeIssue {
   readonly parentId?: string | undefined;
   readonly labels: readonly string[];
   /** Provider-native user handle of the assignee (Azure: email; GitHub: login), if any. */
+  readonly author?: string | undefined;
   readonly assignee?: string | undefined;
   /** The item's iteration/sprint path, when the provider has sprints. */
   readonly iteration?: string | undefined;
@@ -802,6 +803,7 @@ export class BaseIssuesAdapter implements IssuesPort {
       nativeState: native.discriminator,
       parentId: native.parentId,
       labels: native.labels,
+      author: native.author,
       assignee: native.assignee,
       iteration: native.iteration,
       branchName: deriveBranchName({

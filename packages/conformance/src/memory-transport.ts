@@ -22,6 +22,7 @@ interface Rec {
   discriminator: string;
   parentId: string | undefined;
   labels: string[];
+  author: string;
   assignee: string | undefined;
   iteration: string | undefined;
   url: string;
@@ -139,6 +140,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
     discriminator: r.discriminator,
     parentId: r.parentId,
     labels: [...r.labels],
+    author: r.author,
     assignee: r.assignee,
     iteration: r.iteration,
     url: r.url,
@@ -180,6 +182,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
         discriminator: opts.defaultDiscriminator,
         parentId: input.parentId,
         labels: [...input.labels],
+        author: MEMORY_ME,
         assignee: undefined,
         iteration: undefined,
         url: `mem://${id}`,

@@ -92,6 +92,7 @@ export function createGithubTransport(options: GithubTransportOptions): IssuesTr
     parentId: undefined,
     labels: labelNames(data.labels),
     // Found live: the pinned REST version (2026-03-10) no longer returns `assignee`, only the list.
+    author: data.user?.login,
     assignee: data.assignees?.[0]?.login,
     url: data.html_url,
   });

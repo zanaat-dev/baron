@@ -40,6 +40,7 @@ const FIELD = {
   TYPE: 'System.WorkItemType',
   TAGS: 'System.Tags',
   ASSIGNED_TO: 'System.AssignedTo',
+  CREATED_BY: 'System.CreatedBy',
   ITERATION_PATH: 'System.IterationPath',
   REPRO_STEPS: 'Microsoft.VSTS.TCM.ReproSteps',
 } as const;
@@ -55,6 +56,7 @@ const QUERY_FIELDS: readonly string[] = [
   FIELD.TYPE,
   FIELD.TAGS,
   FIELD.ASSIGNED_TO,
+  FIELD.CREATED_BY,
   FIELD.ITERATION_PATH,
 ];
 
@@ -228,11 +230,11 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
     const state = String(fields[FIELD.STATE] ?? '');
     // Bugs carry their body in ReproSteps, other types in Description — surface whichever is present.
     const description = fields[FIELD.DESCRIPTION] ?? fields[FIELD.REPRO_STEPS];
-    // AssignedTo is an IdentityRef object on reads; the stable, writable handle is uniqueName (email).
-    const assignedTo = fields[FIELD.ASSIGNED_TO] as
-      | { uniqueName?: string; displayName?: string }
-      | undefined;
-    const assignee = assignedTo?.uniqueName ?? assignedTo?.displayName;
+    // A person is an IdentityRef object on reads; the stable, writable handle is uniqueName (email).
+    const person = (field: string): string | undefined => {
+      const ref = fields[field] as { uniqueName?: string; displayName?: string } | undefined;
+      return (ref?.uniqueName ?? ref?.displayName) || undefined;
+    };
     const iterationPath = fields[FIELD.ITERATION_PATH];
     return {
       id: String(item.id ?? ''),
@@ -243,7 +245,8 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
       discriminator: discriminator ?? state,
       parentId: parseTrailingId(parent?.url),
       labels: parseTags(fields[FIELD.TAGS]),
-      assignee: assignee !== undefined && assignee.length > 0 ? assignee : undefined,
+      author: person(FIELD.CREATED_BY),
+      assignee: person(FIELD.ASSIGNED_TO),
       iteration:
         typeof iterationPath === 'string' && iterationPath.length > 0 ? iterationPath : undefined,
       url: item.id != null ? workItemWebUrl(String(item.id)) : (item.url ?? undefined),
