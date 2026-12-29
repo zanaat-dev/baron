@@ -81,6 +81,8 @@ export const OP_ROUTES: Record<string, Readonly<Record<string, string>>> = {
     pr_thread: SCM_TOOL_NAMES.prThread,
     pr_ready: SCM_TOOL_NAMES.prReady,
     pr_merge: SCM_TOOL_NAMES.prMerge,
+    pr_auto_complete: SCM_TOOL_NAMES.prAutoComplete,
+    pr_update: SCM_TOOL_NAMES.prUpdate,
   },
   [TOOL_NAMES.ciRead]: {
     pipelines: CI_TOOL_NAMES.pipelines,
@@ -267,7 +269,10 @@ export const CONSOLIDATED_SCM_DEFINITIONS: readonly ToolDefinition[] = [
       'plus linkedIssueKey and linkedIssueRelation — `closes` finishes the item on merge, `relates` ' +
       'only references it); `pr_thread` (pullRequestId, body); `pr_ready` (pullRequestId) — take it out of ' +
       'draft; `pr_merge` (pullRequestId, optional strategy/deleteSourceBranch). A provider that ' +
-      'declines a merge surfaces as MERGE_FAILED rather than a false success.',
+      'declines a merge surfaces as MERGE_FAILED rather than a false success. `pr_auto_complete` ' +
+      '(pullRequestId, optional enabled/strategy/deleteSourceBranch) arms a PR to merge once its ' +
+      'policies pass, `enabled: false` disarms it; `pr_update` (pullRequestId, title and/or body, ' +
+      'which replaces the whole description).',
     inputSchema: schemaOf(TOOL_NAMES.scmWrite, {
       name: { type: 'string' },
       fromBranch: { type: 'string' },
@@ -281,6 +286,7 @@ export const CONSOLIDATED_SCM_DEFINITIONS: readonly ToolDefinition[] = [
       assignees: { type: 'array', items: { type: 'string' } },
       autoComplete: { type: 'boolean' },
       pullRequestId: ID,
+      enabled: { type: 'boolean' },
       strategy: { type: 'string' },
       deleteSourceBranch: { type: 'boolean' },
     }),

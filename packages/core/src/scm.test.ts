@@ -49,6 +49,12 @@ const transport: ScmTransport = {
   async mergePullRequest(pullRequestId: string) {
     return { pullRequestId, sha: `merge-${pullRequestId}` };
   },
+  async setAutoComplete(pullRequestId: string, { enabled }) {
+    return { pullRequestId, enabled, deleteSourceBranch: false };
+  },
+  async updatePullRequest(id: string, { title }) {
+    return { id, title: title ?? 't', sourceBranch: 'a', targetBranch: 'main', draft: false };
+  },
   async listPullRequests() {
     return { pullRequests: [], truncated: false };
   },
@@ -202,6 +208,33 @@ describe('BaseScmAdapter listPrs', () => {
     for (const limit of [0, 1.5, 1001, Number.NaN]) {
       await expect(adapter.listPrs({ limit })).rejects.toMatchObject({ code: 'INVALID_LIMIT' });
     }
+  });
+});
+
+describe('BaseScmAdapter setAutoComplete', () => {
+  const manifest = (autoComplete: boolean): ScmManifest => ({
+    ...withDraft,
+    scm: { ...withDraft.scm, autoComplete },
+  });
+
+  it('negotiates a provider without it: an error by default, never a pretended yes', async () => {
+    await expect(
+      new BaseScmAdapter(manifest(false), transport).setAutoComplete('1'),
+    ).rejects.toBeInstanceOf(CapabilityGapError);
+    const soft = new BaseScmAdapter(manifest(false), transport, {
+      autoComplete: { kind: 'degrade' },
+    });
+    expect(await soft.setAutoComplete('1')).toEqual({ pullRequestId: '1', enabled: false });
+  });
+
+  it('warns when the source branch will not be treated as asked', async () => {
+    const logger = new RecordingLogger();
+    const adapter = new BaseScmAdapter(manifest(true), transport, {}, logger);
+    await adapter.setAutoComplete('1');
+    await adapter.setAutoComplete('1', { deleteSourceBranch: false });
+    expect(logger.entries).toHaveLength(0);
+    await adapter.setAutoComplete('1', { deleteSourceBranch: true });
+    expect(logger.entries[0]?.message).toContain('will not be deleted');
   });
 });
 

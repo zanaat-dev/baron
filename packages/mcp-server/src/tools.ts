@@ -10,6 +10,7 @@ import {
   type IssuesPort,
   MERGE_STRATEGIES,
   MUTATION_CHANNELS,
+  type MergeOptions,
   type MutationChannel,
   type NotifyPort,
   PR_ISSUE_RELATIONS,
@@ -537,6 +538,45 @@ export const SCM_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
           description: "How to land it; defaults to the provider's own default.",
         },
         deleteSourceBranch: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: SCM_TOOL_NAMES.prAutoComplete,
+    mutatesProvider: true,
+    description:
+      'Arm an open pull request to merge by itself once its policies and checks pass, or disarm it ' +
+      'with enabled: false. Fails loudly (AUTO_COMPLETE_REFUSED) with the reason the provider ' +
+      'gives. On GitHub a PR with nothing left to wait for is refused: merge it instead.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pullRequestId'],
+      properties: {
+        pullRequestId: { type: 'string', minLength: 1 },
+        enabled: { type: 'boolean', description: 'Defaults to true; false disarms.' },
+        strategy: { type: 'string', enum: [...MERGE_STRATEGIES] },
+        deleteSourceBranch: {
+          type: 'boolean',
+          description: 'Azure only; on GitHub the repository decides and the answer says which.',
+        },
+      },
+    },
+  },
+  {
+    name: SCM_TOOL_NAMES.prUpdate,
+    mutatesProvider: true,
+    description:
+      "Change a pull request's title and/or description. body replaces the whole description, so " +
+      'keep the closing keyword if it has one. Azure DevOps takes at most 4000 characters.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pullRequestId'],
+      properties: {
+        pullRequestId: { type: 'string', minLength: 1 },
+        title: { type: 'string', minLength: 1 },
+        body: { type: 'string' },
       },
     },
   },
@@ -1305,20 +1345,21 @@ export function callScmTool(
     case SCM_TOOL_NAMES.prReady:
       return run(() => port.markPrReady(requireString(args, 'pullRequestId')));
     case SCM_TOOL_NAMES.prMerge:
-      return run(() => {
-        const strategy = optionalString(args, 'strategy');
-        if (strategy !== undefined && !isMergeStrategy(strategy)) {
-          throw new BaronError(
-            `'strategy'='${strategy}' must be one of ${MERGE_STRATEGIES.join(', ')}.`,
-            INVALID_ARGS,
-          );
-        }
-        const deleteSourceBranch = optionalBoolean(args, 'deleteSourceBranch');
-        return port.mergePr(requireString(args, 'pullRequestId'), {
-          ...(strategy !== undefined ? { strategy } : {}),
-          ...(deleteSourceBranch !== undefined ? { deleteSourceBranch } : {}),
-        });
-      });
+      return run(() => port.mergePr(requireString(args, 'pullRequestId'), toMergeOptions(args)));
+    case SCM_TOOL_NAMES.prAutoComplete:
+      return run(() =>
+        port.setAutoComplete(requireString(args, 'pullRequestId'), {
+          ...toMergeOptions(args),
+          enabled: optionalBoolean(args, 'enabled') ?? true,
+        }),
+      );
+    case SCM_TOOL_NAMES.prUpdate:
+      return run(() =>
+        port.updatePr(requireString(args, 'pullRequestId'), {
+          title: optionalString(args, 'title'),
+          body: optionalString(args, 'body'),
+        }),
+      );
     case SCM_TOOL_NAMES.prStatus:
       return run(() => port.prStatus(requireString(args, 'pullRequestId')));
     case SCM_TOOL_NAMES.prForBranch:
@@ -1457,6 +1498,21 @@ export function callLoopTool(
         throw new BaronError(`Unknown tool '${name}'.`, 'UNKNOWN_TOOL');
       });
   }
+}
+
+function toMergeOptions(args: Record<string, unknown> | undefined): MergeOptions {
+  const strategy = optionalString(args, 'strategy');
+  if (strategy !== undefined && !isMergeStrategy(strategy)) {
+    throw new BaronError(
+      `'strategy'='${strategy}' must be one of ${MERGE_STRATEGIES.join(', ')}.`,
+      INVALID_ARGS,
+    );
+  }
+  const deleteSourceBranch = optionalBoolean(args, 'deleteSourceBranch');
+  return {
+    ...(strategy !== undefined ? { strategy } : {}),
+    ...(deleteSourceBranch !== undefined ? { deleteSourceBranch } : {}),
+  };
 }
 
 function toRunQuery(args: Record<string, unknown> | undefined): RunQuery {

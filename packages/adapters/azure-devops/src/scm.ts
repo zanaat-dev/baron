@@ -1,4 +1,6 @@
 import {
+  AUTO_COMPLETE_REFUSED,
+  type AutoCompleteResult,
   BaronError,
   BaseScmAdapter,
   type ChangedFile,
@@ -20,6 +22,7 @@ import {
   type PrState,
   type PrStateFilter,
   type PullRequestStatus,
+  type PullRequestUpdate,
   type ReviewDecision,
   type ScmManifest,
   type ScmTransport,
@@ -108,6 +111,9 @@ export const azureDevOpsScmManifest: ScmManifest = {
   },
 };
 
+/** Auto-complete is cleared by naming this identity; leaving the field out changes nothing. */
+const NOBODY = '00000000-0000-0000-0000-000000000000';
+
 const ZERO_OBJECT_ID = '0000000000000000000000000000000000000000';
 
 /** Azure PR status -> normalized PrState (shared by findPullRequestByBranch + getPullRequestStatus). */
@@ -193,6 +199,22 @@ function withIssueMention(body: string | undefined, id: string | undefined): str
   if (id === undefined) return body;
   const mention = `AB#${id}`;
   return body === undefined || body.length === 0 ? mention : `${body}\n\n${mention}`;
+}
+
+/** Azure's limit on a pull request's description. */
+const PR_BODY_MAX = 4000;
+export const PR_BODY_TOO_LONG = 'PR_BODY_TOO_LONG';
+
+/** Azure refuses a longer description with an error that names neither the field nor the limit. */
+function checkedDescription(text: string | undefined): string | undefined {
+  if (text !== undefined && text.length > PR_BODY_MAX) {
+    throw new BaronError(
+      `The pull request's description is ${text.length} characters and Azure DevOps takes at most ` +
+        `${PR_BODY_MAX}. Shorten it, or put the rest in a comment.`,
+      PR_BODY_TOO_LONG,
+    );
+  }
+  return text;
 }
 
 /**
@@ -330,7 +352,11 @@ export function createAzureDevOpsScmTransport(
     cachedIdentityId ??= webApi
       .connect()
       .then((connection) => connection.authenticatedUser?.id)
-      .catch(() => undefined);
+      .catch(() => {
+        // Not kept: one failed lookup must not answer for the life of a long-lived server.
+        cachedIdentityId = undefined;
+        return undefined;
+      });
     return cachedIdentityId;
   };
 
@@ -339,6 +365,30 @@ export function createAzureDevOpsScmTransport(
 
   const prWebUrl = (id: string): string =>
     `${orgUrl}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repository)}/pullrequest/${id}`;
+
+  const isArmed = (pr: GitPullRequest): boolean =>
+    pr.autoCompleteSetBy?.id !== undefined && pr.autoCompleteSetBy.id !== NOBODY;
+
+  async function patchPullRequest(
+    pullRequestId: string,
+    patch: GitPullRequest,
+  ): Promise<NativePullRequest> {
+    const git = await api();
+    const pr = await git.updatePullRequest(patch, repository, Number(pullRequestId), project);
+    const id = String(pr.pullRequestId ?? pullRequestId);
+    const strip = (ref: string | undefined): string =>
+      ref?.startsWith(REFS_HEADS) ? ref.slice(REFS_HEADS.length) : (ref ?? '');
+    return {
+      id,
+      number: id,
+      title: pr.title ?? '',
+      url: prWebUrl(id),
+      sourceBranch: strip(pr.sourceRefName),
+      targetBranch: strip(pr.targetRefName),
+      draft: pr.isDraft ?? false,
+      state: toPrState(pr.status),
+    };
+  }
 
   return {
     async createBranch(name: string, fromBranch: string): Promise<NativeBranch> {
@@ -383,7 +433,7 @@ export function createAzureDevOpsScmTransport(
     async createPullRequest(input: NativePullRequestInput): Promise<NativePullRequest> {
       const git = await api();
       const issueId = workItemId(input.linkedIssueKey);
-      const description = withIssueMention(input.body, issueId);
+      const description = checkedDescription(withIssueMention(input.body, issueId));
       const toCreate: GitPullRequest = {
         sourceRefName: `refs/heads/${input.sourceBranch}`,
         targetRefName: `refs/heads/${input.targetBranch}`,
@@ -575,27 +625,71 @@ export function createAzureDevOpsScmTransport(
       }
     },
 
-    async markPullRequestReady(pullRequestId: string): Promise<NativePullRequest> {
-      const git = await api();
-      const pr = await git.updatePullRequest(
-        { isDraft: false },
-        repository,
-        Number(pullRequestId),
-        project,
-      );
-      const id = String(pr.pullRequestId ?? pullRequestId);
-      const strip = (ref: string | undefined): string =>
-        ref?.startsWith(REFS_HEADS) ? ref.slice(REFS_HEADS.length) : (ref ?? '');
-      return {
-        id,
-        number: id,
-        title: pr.title ?? '',
-        url: prWebUrl(id),
-        sourceBranch: strip(pr.sourceRefName),
-        targetBranch: strip(pr.targetRefName),
-        draft: pr.isDraft ?? false,
-        state: toPrState(pr.status),
+    markPullRequestReady(pullRequestId: string): Promise<NativePullRequest> {
+      return patchPullRequest(pullRequestId, { isDraft: false });
+    },
+
+    async updatePullRequest(
+      pullRequestId: string,
+      update: PullRequestUpdate,
+    ): Promise<NativePullRequest> {
+      const description = checkedDescription(update.body);
+      return patchPullRequest(pullRequestId, {
+        ...(update.title !== undefined ? { title: update.title } : {}),
+        ...(description !== undefined ? { description } : {}),
+      });
+    },
+
+    async setAutoComplete(
+      pullRequestId: string,
+      options: MergeOptions & { readonly enabled: boolean },
+    ): Promise<AutoCompleteResult> {
+      const refuse = (reason: string): never => {
+        throw new BaronError(
+          `Azure did not ${options.enabled ? 'arm' : 'disarm'} PR ${pullRequestId}: ${reason}`,
+          AUTO_COMPLETE_REFUSED,
+        );
       };
+      const git = await api();
+      const current = await git.getPullRequestById(Number(pullRequestId), project);
+      const state = toPrState(current.status);
+      if (state !== 'open') refuse(`it is ${state}.`);
+      const identityId = options.enabled ? await currentIdentityId() : NOBODY;
+      if (identityId === undefined) {
+        return refuse(
+          "the token's own identity, which it is set by, could not be read. Try again.",
+        );
+      }
+      // completionOptions is written as a whole, so what somebody chose on the pull request before
+      // is carried over. transitionWorkItems stays off: Baron moves the item, not the merge.
+      const deleteSourceBranch =
+        options.deleteSourceBranch ?? current.completionOptions?.deleteSourceBranch ?? true;
+      const updated = await git
+        .updatePullRequest(
+          {
+            autoCompleteSetBy: { id: identityId },
+            ...(options.enabled
+              ? {
+                  completionOptions: {
+                    ...current.completionOptions,
+                    ...(options.strategy !== undefined
+                      ? { mergeStrategy: MERGE_STRATEGY[options.strategy] }
+                      : {}),
+                    deleteSourceBranch,
+                    transitionWorkItems: false,
+                  },
+                }
+              : {}),
+          },
+          repository,
+          Number(pullRequestId),
+          project,
+        )
+        .catch((error: unknown) => refuse(error instanceof Error ? error.message : `${error}`));
+      // With nothing left to wait for Azure completes at once, and that is what was asked for.
+      const enabled = isArmed(updated) || toPrState(updated.status) === 'merged';
+      if (enabled !== options.enabled) refuse('it answered without an error but kept its state.');
+      return { pullRequestId, enabled, ...(enabled ? { deleteSourceBranch } : {}) };
     },
 
     async mergePullRequest(pullRequestId: string, options: MergeOptions): Promise<MergeResult> {
@@ -679,6 +773,7 @@ export function createAzureDevOpsScmTransport(
         ...(mergeable !== undefined ? { mergeable } : {}),
         mergeability,
         checks,
+        autoComplete: isArmed(pr),
         url: prWebUrl(id),
       };
     },

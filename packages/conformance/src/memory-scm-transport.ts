@@ -1,16 +1,19 @@
-import type {
-  ChangedFile,
-  CheckSummary,
-  MergeOptions,
-  NativeBranch,
-  NativePullRequest,
-  NativePullRequestInput,
-  NativePullRequestQuery,
-  NativeThread,
-  PrState,
-  PrStateFilter,
-  ReviewDecision,
-  ScmTransport,
+import {
+  AUTO_COMPLETE_REFUSED,
+  BaronError,
+  type ChangedFile,
+  type CheckSummary,
+  type MergeOptions,
+  type NativeBranch,
+  type NativePullRequest,
+  type NativePullRequestInput,
+  type NativePullRequestQuery,
+  type NativeThread,
+  type PrState,
+  type PrStateFilter,
+  type PullRequestUpdate,
+  type ReviewDecision,
+  type ScmTransport,
 } from '@zanaat/baron-core';
 
 /**
@@ -55,6 +58,7 @@ export function createMemoryScmTransport(opts: MemoryScmTransportOptions = {}): 
   let threadSeq = 0;
   const prs: NativePullRequest[] = [];
   const branches = new Map<string, NativeBranch>();
+  const armed = new Set<string>();
 
   return {
     async createBranch(name: string, fromBranch: string): Promise<NativeBranch> {
@@ -153,6 +157,34 @@ export function createMemoryScmTransport(opts: MemoryScmTransportOptions = {}): 
       return { pullRequestId, sha };
     },
 
+    async setAutoComplete(
+      pullRequestId: string,
+      options: MergeOptions & { readonly enabled: boolean },
+    ) {
+      const pr = prs.find((p) => p.id === pullRequestId);
+      if (pr === undefined || pr.state !== 'open') {
+        throw new BaronError(
+          `memory scm: PR '${pullRequestId}' is ${pr?.state ?? 'not there'}`,
+          AUTO_COMPLETE_REFUSED,
+        );
+      }
+      if (options.enabled) armed.add(pullRequestId);
+      else armed.delete(pullRequestId);
+      return {
+        pullRequestId,
+        enabled: armed.has(pullRequestId),
+        deleteSourceBranch: options.deleteSourceBranch,
+      };
+    },
+
+    async updatePullRequest(pullRequestId: string, update: PullRequestUpdate) {
+      const pr = prs.find((p) => p.id === pullRequestId);
+      if (pr === undefined) throw new Error(`memory scm: PR '${pullRequestId}' not found`);
+      const changed = { ...pr, ...(update.title !== undefined ? { title: update.title } : {}) };
+      prs[prs.indexOf(pr)] = changed;
+      return changed;
+    },
+
     async getPullRequestStatus(pullRequestId: string) {
       return {
         id: pullRequestId,
@@ -161,6 +193,7 @@ export function createMemoryScmTransport(opts: MemoryScmTransportOptions = {}): 
         mergeable: true,
         mergeability: 'mergeable' as const,
         checks: opts.checks ?? ALL_GREEN,
+        autoComplete: armed.has(pullRequestId),
         url: `mem://pr/${pullRequestId}`,
       };
     },

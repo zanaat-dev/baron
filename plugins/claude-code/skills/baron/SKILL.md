@@ -47,7 +47,9 @@ item outside Baron — a merge that closes its issue leaves the old role label b
 clears it. `task-land` already calls it; reach for it directly when cleaning up drift.
 
 Scm port: `baron_scm_write op=branch_create`, `baron_scm_write op=pr_create`, `baron_scm_write op=pr_thread`,
-`baron_scm_read op=pr_status`, `baron_scm_read op=pr_for_branch`, `baron_scm_write op=pr_ready`, `baron_scm_write op=pr_merge`.
+`baron_scm_read op=pr_status`, `baron_scm_read op=pr_for_branch`, `baron_scm_write op=pr_ready`, `baron_scm_write op=pr_merge`,
+`baron_scm_write op=pr_auto_complete` (merge by itself once the policies pass; `enabled: false` takes it back),
+`baron_scm_write op=pr_update` (title, whole description).
 **Landing a PR is Baron's job too** — don't shell out to `gh`/`az`: `pr_ready` takes a draft out of
 draft (task-finish opens drafts on purpose), and `pr_merge { pullRequestId, strategy?, deleteSourceBranch? }`
 merges it (`strategy`: `merge` | `squash` | `rebase`, defaulting to the provider's own). A refusal —

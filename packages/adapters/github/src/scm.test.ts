@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   prGet: vi.fn(),
   prList: vi.fn(),
   listFiles: vi.fn(),
+  pullsUpdate: vi.fn(),
   listReviews: vi.fn(),
   checksListForRef: vi.fn(),
   listWorkflowRuns: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock('octokit', () => ({
           get: mocks.prGet,
           list: mocks.prList,
           listFiles: mocks.listFiles,
+          update: mocks.pullsUpdate,
           listReviews: mocks.listReviews,
         },
         git: { getRef: mocks.getRef, createRef: mocks.createRef },
@@ -559,5 +561,82 @@ describe('github scm listPullRequestFiles', () => {
     expect(files).toHaveLength(3000);
     expect(truncated).toBe(true);
     expect(mocks.listFiles).toHaveBeenCalledTimes(30);
+  });
+});
+
+describe('github scm setAutoComplete', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const pr = (mergeMethod: string | null, over: Record<string, unknown> = {}) => ({
+    repository: {
+      deleteBranchOnMerge: false,
+      autoMergeAllowed: true,
+      pullRequest: {
+        id: 'PR_n7',
+        state: 'OPEN',
+        autoMergeRequest: mergeMethod === null ? null : { mergeMethod },
+      },
+      ...over,
+    },
+  });
+  /** The names of the mutations sent after the read. */
+  const mutations = () =>
+    mocks.graphql.mock.calls.slice(1).map(([text]) => /\{ (\w+)\(/.exec(String(text))?.[1]);
+
+  it('arms with the asked method and reports that the repository keeps the branch', async () => {
+    mocks.graphql.mockResolvedValueOnce(pr(null)).mockResolvedValueOnce({});
+    expect(await transport().setAutoComplete('7', { enabled: true, strategy: 'squash' })).toEqual({
+      pullRequestId: '7',
+      enabled: true,
+      deleteSourceBranch: false,
+    });
+    expect(mutations()).toEqual(['enablePullRequestAutoMerge']);
+    expect(mocks.graphql.mock.calls[1]?.[1]).toEqual({ pr: 'PR_n7', method: 'SQUASH' });
+  });
+
+  it('writes nothing when it is already so, and arms again for another method', async () => {
+    mocks.graphql.mockResolvedValueOnce(pr('SQUASH'));
+    await transport().setAutoComplete('7', { enabled: true });
+    expect(mutations()).toEqual([]);
+    vi.clearAllMocks();
+    mocks.graphql.mockResolvedValueOnce(pr(null));
+    await transport().setAutoComplete('7', { enabled: false });
+    expect(mutations()).toEqual([]);
+    vi.clearAllMocks();
+    mocks.graphql
+      .mockResolvedValueOnce(pr('MERGE'))
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({});
+    await transport().setAutoComplete('7', { enabled: true, strategy: 'squash' });
+    expect(mutations()).toEqual(['disablePullRequestAutoMerge', 'enablePullRequestAutoMerge']);
+  });
+
+  it("refuses with the reason: the repository's setting, the state, or GitHub's own words", async () => {
+    const refused = (message: string) =>
+      expect(transport().setAutoComplete('7', { enabled: true })).rejects.toMatchObject({
+        code: 'AUTO_COMPLETE_REFUSED',
+        message: expect.stringContaining(message),
+      });
+    mocks.graphql.mockResolvedValueOnce(pr(null, { autoMergeAllowed: false }));
+    await refused('Allow auto-merge');
+    mocks.graphql.mockResolvedValueOnce(pr(null, { pullRequest: { id: 'x', state: 'MERGED' } }));
+    await refused('it is merged');
+    mocks.graphql
+      .mockResolvedValueOnce(pr(null))
+      .mockRejectedValueOnce(new Error('Pull request is in clean status'));
+    await refused('clean status');
+  });
+
+  it('updates only the text it is given', async () => {
+    mocks.pullsUpdate.mockResolvedValue({
+      data: { ...CREATED_PR.data, state: 'open', head: { ref: 'a' }, base: { ref: 'main' } },
+    });
+    await transport().updatePullRequest('5', { body: 'after review' });
+    expect(mocks.pullsUpdate).toHaveBeenCalledWith({
+      owner: 'o',
+      repo: 'r',
+      pull_number: 5,
+      body: 'after review',
+    });
   });
 });

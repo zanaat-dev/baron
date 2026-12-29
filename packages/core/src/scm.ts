@@ -294,6 +294,33 @@ export interface MergeOptions {
   readonly deleteSourceBranch?: boolean | undefined;
 }
 
+/** Arm a pull request to merge by itself once its policies and checks pass, or take that back. */
+export interface AutoCompleteOptions extends MergeOptions {
+  /** `false` disarms. Defaults to true. */
+  readonly enabled?: boolean | undefined;
+}
+
+/** What the provider holds after the change, read back from it rather than assumed. */
+export interface AutoCompleteResult {
+  readonly pullRequestId: string;
+  readonly enabled: boolean;
+  /**
+   * Whether the merge will delete the source branch. On GitHub that is a setting of the repository,
+   * not of the pull request, so it can differ from what was asked.
+   */
+  readonly deleteSourceBranch?: boolean | undefined;
+}
+
+/** The provider did not arm (or disarm) the pull request; the message carries its reason. */
+export const AUTO_COMPLETE_REFUSED = 'AUTO_COMPLETE_REFUSED';
+
+/** New values for a pull request's own text. A field left out keeps its value. */
+export interface PullRequestUpdate {
+  readonly title?: string | undefined;
+  /** Replaces the whole description, including a closing keyword that was in it. */
+  readonly body?: string | undefined;
+}
+
 /** The outcome of landing a PR. */
 export interface MergeResult {
   readonly pullRequestId: string;
@@ -388,6 +415,8 @@ export interface PullRequestStatus {
   readonly mergeable?: boolean | undefined;
   readonly mergeability: Mergeability;
   readonly checks: CheckSummary;
+  /** Whether it is armed to merge by itself; undefined where the provider cannot say. */
+  readonly autoComplete?: boolean | undefined;
   readonly url?: string | undefined;
 }
 
@@ -411,6 +440,17 @@ export interface ScmTransport {
    * than report success — a merge that silently didn't happen is the worst possible lie.
    */
   mergePullRequest(pullRequestId: string, options: MergeOptions): Promise<MergeResult>;
+  /**
+   * Arm or disarm auto-complete and report what the provider then holds. Setting the state it is
+   * already in succeeds; a refusal throws {@link AUTO_COMPLETE_REFUSED} with the provider's reason.
+   * Never called on a provider whose manifest lacks `autoComplete`.
+   */
+  setAutoComplete(
+    pullRequestId: string,
+    options: MergeOptions & { readonly enabled: boolean },
+  ): Promise<AutoCompleteResult>;
+  /** Write the given fields; text the provider cannot hold must throw, never be cut. */
+  updatePullRequest(pullRequestId: string, update: PullRequestUpdate): Promise<NativePullRequest>;
   /**
    * The most recent PR whose source is `sourceBranch` and whose state matches `stateFilter`, or
    * undefined when none. The transport sets the returned PR's `state`.
@@ -441,6 +481,13 @@ export interface ScmPort {
   markPrReady(pullRequestId: string): Promise<PullRequest>;
   /** Merge the PR (the last mile of the flow: create → start → PR → land). Throws if refused. */
   mergePr(pullRequestId: string, options?: MergeOptions): Promise<MergeResult>;
+  /** Arm an existing PR to merge once its policies pass (after review, say), or disarm it. */
+  setAutoComplete(
+    pullRequestId: string,
+    options?: AutoCompleteOptions,
+  ): Promise<AutoCompleteResult>;
+  /** Change a PR's title and/or description. */
+  updatePr(pullRequestId: string, update: PullRequestUpdate): Promise<PullRequest>;
   /**
    * The most recent PR for a source branch matching `stateFilter` (default `open`), with its `state`
    * populated; undefined when none. `open` is the finish-flow idempotency probe (don't duplicate an
@@ -550,6 +597,49 @@ export class BaseScmAdapter implements ScmPort {
     // No gap negotiation: every provider can merge. A refusal (conflict, unmet policy) surfaces as
     // the transport's error, which is exactly what the caller must see.
     return this.transport.mergePullRequest(pullRequestId, options);
+  }
+
+  async setAutoComplete(
+    pullRequestId: string,
+    options: AutoCompleteOptions = {},
+  ): Promise<AutoCompleteResult> {
+    const enabled = options.enabled ?? true;
+    if (!this.manifest.scm.autoComplete) {
+      resolveCapabilityGap(
+        false,
+        'autoComplete',
+        this.manifest.provider,
+        this.gapPolicy,
+        this.logger,
+      );
+      // 'error' already threw; otherwise nothing was armed, and the answer says so.
+      return { pullRequestId, enabled: false };
+    }
+    const result = await this.transport.setAutoComplete(pullRequestId, { ...options, enabled });
+    const { deleteSourceBranch } = options;
+    if (
+      result.enabled &&
+      deleteSourceBranch !== undefined &&
+      result.deleteSourceBranch !== undefined &&
+      result.deleteSourceBranch !== deleteSourceBranch
+    ) {
+      this.logger.warn(
+        `Pull request ${pullRequestId} is armed, but its source branch will ` +
+          `${result.deleteSourceBranch ? '' : 'not '}be deleted: on '${this.manifest.provider}' ` +
+          'the repository decides that, not the pull request.',
+      );
+    }
+    return result;
+  }
+
+  async updatePr(pullRequestId: string, update: PullRequestUpdate): Promise<PullRequest> {
+    if (update.title === undefined && update.body === undefined) {
+      throw new BaronError(
+        `Nothing to update on pull request ${pullRequestId}: give a title, a body or both.`,
+        'EMPTY_UPDATE',
+      );
+    }
+    return this.toPullRequest(await this.transport.updatePullRequest(pullRequestId, update));
   }
 
   async prStatus(pullRequestId: string): Promise<PullRequestStatus> {
