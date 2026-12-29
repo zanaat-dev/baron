@@ -52,12 +52,25 @@ export interface IssueComment {
  */
 export const ASSIGNEE_ME = '@me';
 
+/** Sentinel for a query only: assigned, and to someone other than the authenticated user. */
+export const ASSIGNEE_OTHERS = '@others';
+
+/** What a query can be ordered by; always the newest first. */
+export const ISSUE_ORDERS = ['updated', 'created'] as const;
+export type IssueOrder = (typeof ISSUE_ORDERS)[number];
+export const isIssueOrder = (value: string): value is IssueOrder =>
+  (ISSUE_ORDERS as readonly string[]).includes(value);
+
 /** Filter for `issue.query`, expressed in abstract terms. All fields are optional (AND-combined). */
 export interface IssueQuery {
   readonly role?: WorkflowRole | undefined;
   readonly typeRole?: WorkItemTypeRole | undefined;
-  /** Provider-native user handle, or {@link ASSIGNEE_ME} for the authenticated user. */
+  /** Provider-native user handle, {@link ASSIGNEE_ME} or {@link ASSIGNEE_OTHERS}. */
   readonly assignee?: string | undefined;
+  /** Labels the item carries, all of them. Whole names, compared without regard to case. */
+  readonly labels?: readonly string[] | undefined;
+  /** Without it the order is the provider's own, so a `limit` cuts at a place it chose. */
+  readonly orderBy?: IssueOrder | undefined;
   /** Iteration path, or {@link ITERATION_CURRENT} for the active sprint. */
   readonly iteration?: string | undefined;
   readonly limit?: number | undefined;

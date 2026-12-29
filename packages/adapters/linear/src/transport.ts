@@ -1,4 +1,4 @@
-import { BaronError } from '@zanaat/baron-core';
+import { ASSIGNEE_OTHERS, BaronError } from '@zanaat/baron-core';
 import type {
   IssuesTransport,
   Iteration,
@@ -368,12 +368,26 @@ export function createLinearTransport(opts: LinearTransportOptions): IssuesTrans
       if (stateIds.length > 0) filter.state = { id: { in: stateIds } };
       if (query.assignee !== undefined) {
         filter.assignee =
-          query.assignee === '@me' ? { isMe: { eq: true } } : { email: { eq: query.assignee } };
+          query.assignee === '@me'
+            ? { isMe: { eq: true } }
+            : query.assignee === ASSIGNEE_OTHERS
+              ? { null: false, isMe: { eq: false } }
+              : { email: { eq: query.assignee } };
+      }
+      if (query.labels !== undefined) {
+        filter.and = query.labels.map((name) => ({
+          labels: { some: { name: { eqIgnoreCase: name } } },
+        }));
       }
       if (query.iterationPath !== undefined) filter.cycle = { name: { eq: query.iterationPath } };
       const data = await gql<{ issues: { nodes: GqlIssue[] } }>(
-        `query($filter: IssueFilter, $first: Int) { issues(filter: $filter, first: $first) { nodes { ${ISSUE_FIELDS} } } }`,
-        { filter, first: query.limit ?? 50 },
+        `query($filter: IssueFilter, $first: Int, $orderBy: PaginationOrderBy) { issues(filter: $filter, first: $first, orderBy: $orderBy) { nodes { ${ISSUE_FIELDS} } } }`,
+        {
+          filter,
+          first: query.limit ?? 50,
+          // Linear orders newest first, by creation unless asked otherwise.
+          ...(query.orderBy !== undefined ? { orderBy: `${query.orderBy}At` } : {}),
+        },
       );
       return data.issues.nodes.map(toNative);
     },

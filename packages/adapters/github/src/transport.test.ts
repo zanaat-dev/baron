@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(),
   getAuthenticated: vi.fn(),
   get: vi.fn(),
+  listForRepo: vi.fn(),
 }));
 
 vi.mock('octokit', () => ({
@@ -18,8 +19,18 @@ vi.mock('octokit', () => ({
       // a permission-error hook on it.
       hook: { before: vi.fn(), error: vi.fn() },
       rest: {
-        issues: { update: mocks.update, get: mocks.get, addLabels: mocks.addLabels },
+        issues: {
+          update: mocks.update,
+          get: mocks.get,
+          addLabels: mocks.addLabels,
+          listForRepo: mocks.listForRepo,
+        },
         users: { getAuthenticated: mocks.getAuthenticated },
+      },
+      paginate: {
+        async *iterator(method: (query: unknown) => Promise<unknown>, query: unknown) {
+          yield await method(query);
+        },
       },
     };
   }),
@@ -134,6 +145,43 @@ describe('github applyTarget reopening', () => {
 
     expect(mocks.update).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'closed', state_reason: 'completed' }),
+    );
+  });
+});
+
+describe('github transport queryIssues', () => {
+  const item = (number: number, labels: string[], ...logins: string[]) => ({
+    number,
+    title: `#${number}`,
+    state: 'open',
+    labels: labels.map((name) => ({ name })),
+    assignee: logins[0] === undefined ? null : { login: logins[0] },
+    assignees: logins.map((login) => ({ login })),
+  });
+  const ids = async (
+    query: Parameters<ReturnType<typeof createGithubTransport>['queryIssues']>[0],
+  ) =>
+    (await createGithubTransport({ owner: 'o', repo: 'r', token: 'x' }).queryIssues(query)).map(
+      (i) => i.id,
+    );
+
+  it("asks for '@others' as anyone and drops what is mine, also as a second assignee", async () => {
+    mocks.getAuthenticated.mockResolvedValue({ data: { login: 'octocat' } });
+    mocks.listForRepo.mockResolvedValue({
+      data: [item(3, [], 'octocat'), item(2, [], 'kim', 'octocat'), item(1, [], 'kim')],
+    });
+    expect(await ids({ assignee: '@others', limit: 1 })).toEqual(['1']);
+    expect(mocks.listForRepo).toHaveBeenLastCalledWith(expect.objectContaining({ assignee: '*' }));
+  });
+
+  it('requires the role label and every asked label, and checks the one it cannot send', async () => {
+    mocks.listForRepo.mockResolvedValue({
+      data: [item(2, ['in-progress', 'Design']), item(1, ['in-progress', 'design', 'a,b'])],
+    });
+    const query = { targets: [{ label: 'in-progress' }], labels: ['design', 'a,b'] };
+    expect(await ids({ ...query, orderBy: 'updated' })).toEqual(['1']);
+    expect(mocks.listForRepo).toHaveBeenLastCalledWith(
+      expect.objectContaining({ labels: 'in-progress,design', sort: 'updated', direction: 'desc' }),
     );
   });
 });

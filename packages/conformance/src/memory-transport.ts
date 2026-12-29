@@ -145,6 +145,14 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
     ...(opts.scope !== undefined ? { scope: opts.scope } : {}),
   });
 
+  // When each record was last written, as a counter: a clock would tie within a millisecond.
+  let writes = 0;
+  const written = new Map<string, number>();
+  const touch = (rec: Rec): void => {
+    writes += 1;
+    written.set(rec.id, writes);
+  };
+
   const must = (id: string): Rec => {
     const r = store.get(id);
     if (r === undefined) throw new Error(`memory transport: issue '${id}' not found`);
@@ -180,6 +188,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
         fields: {},
       };
       store.set(id, rec);
+      touch(rec);
       return snapshot(rec);
     },
 
@@ -227,6 +236,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
       }
       const label = target.label;
       if (label !== undefined && !rec.labels.includes(label)) rec.labels.push(label);
+      touch(rec);
       return snapshot(rec);
     },
 
@@ -268,6 +278,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
     async addLabel(id: string, label: string): Promise<void> {
       const rec = must(id);
       if (!rec.labels.includes(label)) rec.labels.push(label);
+      touch(rec);
     },
 
     ...(opts.canRemoveLabels === false
@@ -276,6 +287,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
           async removeLabel(id: string, label: string): Promise<void> {
             const rec = must(id);
             rec.labels = rec.labels.filter((l) => l !== label);
+            touch(rec);
           },
         }),
 
@@ -313,6 +325,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
       // the live adapters use it to pick the type's native field.)
       if (update.title !== undefined) rec.title = update.title;
       if (update.body !== undefined) rec.body = update.body;
+      touch(rec);
       return snapshot(rec);
     },
 
@@ -325,6 +338,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
       // '@me' resolves to the same fixed fake identity currentUser/query use, so a round-trip of
       // assign('@me') → get().assignee === currentUser() holds — the ownership check depends on it.
       rec.assignee = assignee === '@me' ? MEMORY_ME : assignee;
+      touch(rec);
       return snapshot(rec);
     },
 
@@ -335,6 +349,7 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
     async setIteration(id: string, iterationPath: string): Promise<NativeIssue> {
       const rec = must(id);
       rec.iteration = iterationPath;
+      touch(rec);
       return snapshot(rec);
     },
 
@@ -363,9 +378,18 @@ export function createMemoryTransport(opts: MemoryTransportOptions): IssuesTrans
         }
         // '@me' resolves to a fixed fake identity so the suite can exercise the sentinel path.
         const wanted = query.assignee === '@me' ? MEMORY_ME : query.assignee;
-        if (wanted !== undefined && rec.assignee !== wanted) continue;
+        if (wanted === '@others') {
+          if (rec.assignee === undefined || rec.assignee === MEMORY_ME) continue;
+        } else if (wanted !== undefined && rec.assignee !== wanted) continue;
+        const has = new Set(rec.labels.map((l) => l.toLowerCase()));
+        if (query.labels?.some((l) => !has.has(l.toLowerCase()))) continue;
         if (query.iterationPath !== undefined && rec.iteration !== query.iterationPath) continue;
         results.push(snapshot(rec));
+      }
+      // The store iterates in creation order, so newest first is that order reversed.
+      if (query.orderBy !== undefined) results.reverse();
+      if (query.orderBy === 'updated') {
+        results.sort((a, b) => (written.get(b.id) ?? 0) - (written.get(a.id) ?? 0));
       }
       return query.limit !== undefined ? results.slice(0, query.limit) : results;
     },

@@ -1,4 +1,4 @@
-import { BaronError } from '@zanaat/baron-core';
+import { ASSIGNEE_OTHERS, BaronError } from '@zanaat/baron-core';
 import type {
   IssuesTransport,
   Iteration,
@@ -449,16 +449,21 @@ export function createJiraTransport(opts: JiraTransportOptions): IssuesTransport
       if (query.nativeType !== undefined) clauses.push(`issuetype = ${jql(query.nativeType)}`);
       if (query.assignee !== undefined) {
         clauses.push(
-          query.assignee === ME ? 'assignee = currentUser()' : `assignee = ${jql(query.assignee)}`,
+          query.assignee === ME
+            ? 'assignee = currentUser()'
+            : query.assignee === ASSIGNEE_OTHERS
+              ? 'assignee is not EMPTY AND assignee != currentUser()'
+              : `assignee = ${jql(query.assignee)}`,
         );
       }
+      for (const label of query.labels ?? []) clauses.push(`labels = ${jql(label)}`);
       if (query.iterationPath !== undefined) {
         // By id, not name: a name is unique on a board, not across a site, and the id is what the
         // board answered when the path was resolved from it.
         clauses.push(`sprint = ${(await findSprint(query.iterationPath)).id}`);
       }
       const data = await call<{ issues: JiraIssue[] }>('POST', '/search/jql', {
-        jql: `${clauses.join(' AND ')} ORDER BY updated DESC`,
+        jql: `${clauses.join(' AND ')} ORDER BY ${query.orderBy ?? 'updated'} DESC`,
         maxResults: query.limit ?? 50,
         fields: await issueFields(),
       });
