@@ -7,10 +7,13 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('octokit', () => ({
-  Octokit: vi.fn(() => ({
-    hook: { before: vi.fn(), error: vi.fn() },
-    rest: { actions: { listWorkflowRunsForRepo: mocks.listWorkflowRunsForRepo } },
-  })),
+  // biome-ignore lint/complexity/useArrowFunction: vitest 4 calls a mocked class with new, and an arrow function cannot be constructed
+  Octokit: vi.fn(function () {
+    return {
+      hook: { before: vi.fn(), error: vi.fn() },
+      rest: { actions: { listWorkflowRunsForRepo: mocks.listWorkflowRunsForRepo } },
+    };
+  }),
 }));
 
 const { createGithubCiTransport } = await import('./ci.js');

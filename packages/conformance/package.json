@@ -14,7 +14,10 @@
     "@zanaat/baron-core": "workspace:*"
   },
   "peerDependencies": {
-    "vitest": "^2.1.8"
+    "vitest": "^2.1.8 || ^3.0.0 || ^4.0.0"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.12"
   },
   "description": "Baron adapter conformance suite and in-memory transports (test support).",
   "keywords": [

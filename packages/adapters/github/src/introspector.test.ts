@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ request: vi.fn() }));
 
 vi.mock('octokit', () => ({
-  Octokit: vi.fn(() => ({ hook: { before: vi.fn(), error: vi.fn() }, request: mocks.request })),
+  // biome-ignore lint/complexity/useArrowFunction: vitest 4 calls a mocked class with new, and an arrow function cannot be constructed
+  Octokit: vi.fn(function () {
+    return { hook: { before: vi.fn(), error: vi.fn() }, request: mocks.request };
+  }),
 }));
 
 const { createGithubIntrospector } = await import('./introspector.js');
