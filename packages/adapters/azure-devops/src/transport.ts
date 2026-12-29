@@ -1,6 +1,8 @@
 import {
   ASSIGNEE_ME,
+  ASSIGNEE_OTHERS,
   BaronError,
+  type IssueOrder,
   type IssuesTransport,
   type Iteration,
   type NativeComment,
@@ -121,23 +123,35 @@ export function buildWorkItemsWiql(
   nativeType?: string,
   assignee?: string,
   iterationPath?: string,
+  labels: readonly string[] = [],
+  orderBy?: IssueOrder,
 ): string {
   const clauses = [`[${FIELD.TEAM_PROJECT}] = '${escapeWiql(project)}'`];
   if (state !== undefined) clauses.push(`[${FIELD.STATE}] = '${escapeWiql(state)}'`);
   if (nativeType !== undefined) clauses.push(`[${FIELD.TYPE}] = '${escapeWiql(nativeType)}'`);
   if (assignee !== undefined) {
     // '@me' rides WIQL's native @Me macro (no identity lookup needed); anything else is a literal.
+    // `<> @Me` alone would also return what nobody is assigned to.
     clauses.push(
       assignee === ASSIGNEE_ME
         ? `[${FIELD.ASSIGNED_TO}] = @Me`
-        : `[${FIELD.ASSIGNED_TO}] = '${escapeWiql(assignee)}'`,
+        : assignee === ASSIGNEE_OTHERS
+          ? `[${FIELD.ASSIGNED_TO}] <> @Me AND [${FIELD.ASSIGNED_TO}] <> ''`
+          : `[${FIELD.ASSIGNED_TO}] = '${escapeWiql(assignee)}'`,
     );
   }
   if (iterationPath !== undefined) {
     // UNDER matches the iteration and any child iterations (a leaf sprint matches exactly).
     clauses.push(`[${FIELD.ITERATION_PATH}] UNDER '${escapeWiql(iterationPath)}'`);
   }
-  return `SELECT [${FIELD.ID}] FROM WorkItems WHERE ${clauses.join(' AND ')}`;
+  // On tags CONTAINS matches a whole tag in any case, not a part of one (checked live: 'design'
+  // finds 38 items, 'desig' none).
+  for (const label of labels) clauses.push(`[${FIELD.TAGS}] CONTAINS '${escapeWiql(label)}'`);
+  const order =
+    orderBy === undefined
+      ? ''
+      : ` ORDER BY [${orderBy === 'updated' ? 'System.ChangedDate' : 'System.CreatedDate'}] DESC`;
+  return `SELECT [${FIELD.ID}] FROM WorkItems WHERE ${clauses.join(' AND ')}${order}`;
 }
 
 function parseTrailingId(url: string | undefined): string | undefined {
@@ -665,6 +679,8 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
         query.nativeType,
         query.assignee,
         query.iterationPath,
+        query.labels,
+        query.orderBy,
       );
 
       const result = await witApi.queryByWiql({ query: wiql }, { project }, undefined, query.limit);
@@ -688,6 +704,9 @@ export function createAzureDevOpsTransport(options: AzureDevOpsTransportOptions)
         );
         items.push(...batch);
       }
+      // The batch read promises no order, so the query's is put back.
+      const place = new Map(ids.map((id, index) => [id, index]));
+      items.sort((a, b) => (place.get(a.id ?? 0) ?? 0) - (place.get(b.id ?? 0) ?? 0));
       return items.map((item) => toNative(item));
     },
   };

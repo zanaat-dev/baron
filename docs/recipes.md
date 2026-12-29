@@ -219,7 +219,7 @@ to text.
 | `issue.whoami` | — | the authenticated user's provider-native handle |
 | `issue.iterations` | — | iteration list (each with a `current` flag) |
 | `issue.set-iteration` | `id`, `iteration` (path or `@current`) | the issue |
-| `issue.query` | `role?`, `typeRole?`, `assignee?` (handle or `@me`), `iteration?` (path or `@current`), `limit?` | issue list |
+| `issue.query` | `role?`, `typeRole?`, `assignee?` (handle, `@me` or `@others`), `labels?` (all of them), `orderBy?` (`updated` or `created`, newest first), `iteration?` (path or `@current`), `limit?` | issue list |
 | `scm.branch.create` | `name`, `fromBranch?` | the branch |
 | `scm.pr.create` | `title`, `sourceBranch`, `targetBranch?`, `body?`, `draft?` | the PR |
 | `scm.pr.thread` | `pullRequestId`, `body` | the thread |

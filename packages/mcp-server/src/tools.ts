@@ -3,6 +3,7 @@ import {
   type CiPort,
   type DeployPort,
   ISSUE_LINK_TYPES,
+  ISSUE_ORDERS,
   type IssueDraft,
   type IssueLinkType,
   type IssueQuery,
@@ -30,6 +31,7 @@ import {
   type WorkItemTypeRole,
   type WorkflowRole,
   isIssueLinkType,
+  isIssueOrder,
   isMergeStrategy,
   isPrIssueRelation,
   isPrStateFilter,
@@ -416,7 +418,17 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
           minLength: 1,
           description:
             "Filter by assignee: a provider-native handle (Azure: email; GitHub: login) or '@me' " +
-            'for the authenticated user.',
+            "for the authenticated user, or '@others' for anyone else (never the unassigned).",
+        },
+        labels: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Only items that carry all of these labels.',
+        },
+        orderBy: {
+          type: 'string',
+          enum: [...ISSUE_ORDERS],
+          description: "Newest first by last change or by creation. Default: the provider's order.",
         },
         iteration: {
           type: 'string',
@@ -1044,6 +1056,14 @@ function toQuery(args: Record<string, unknown> | undefined): IssueQuery {
   }
   const assignee = optionalString(args, 'assignee');
   const iteration = optionalString(args, 'iteration');
+  const labels = optionalLabels(args);
+  const orderBy = optionalString(args, 'orderBy');
+  if (orderBy !== undefined && !isIssueOrder(orderBy)) {
+    throw new BaronError(
+      `Invalid orderBy '${orderBy}'. Expected one of: ${ISSUE_ORDERS.join(', ')}.`,
+      INVALID_ARGS,
+    );
+  }
   // Default the cap so an unbounded query (e.g. an early-project backlog spanning hundreds of items)
   // can't overflow the agent's context. The default is documented in the tool schema, not silent.
   return {
@@ -1051,6 +1071,8 @@ function toQuery(args: Record<string, unknown> | undefined): IssueQuery {
     ...(typeRoleRaw !== undefined ? { typeRole: typeRoleRaw as WorkItemTypeRole } : {}),
     ...(assignee !== undefined ? { assignee } : {}),
     ...(iteration !== undefined ? { iteration } : {}),
+    ...(labels !== undefined ? { labels } : {}),
+    ...(orderBy !== undefined ? { orderBy } : {}),
     limit: limit !== undefined ? (limit as number) : DEFAULT_QUERY_LIMIT,
   };
 }

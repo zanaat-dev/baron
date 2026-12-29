@@ -535,6 +535,46 @@ export function runIssuesConformance(target: IssuesConformanceTarget): void {
       expect(byAssignee.every((i) => i.assignee === 'dev@example.com')).toBe(true);
     });
 
+    it("query '@others' leaves out what is mine and what is nobody's", async () => {
+      const { adapter } = target.build({});
+      if (!adapter.manifest.issues.assignment) return;
+      const mine = await adapter.create({ title: 'mine', typeRole: 'task' });
+      const theirs = await adapter.create({ title: 'theirs', typeRole: 'task' });
+      await adapter.create({ title: 'unassigned', typeRole: 'task' });
+      await adapter.assign(mine.id, '@me');
+      await adapter.assign(theirs.id, 'dev@example.com');
+      expect((await adapter.query({ assignee: '@others' })).map((i) => i.id)).toEqual([theirs.id]);
+    });
+
+    it('query filters by labels: all of them, whole names, in any case', async () => {
+      const { adapter } = target.build({});
+      const both = await adapter.create({
+        title: 'both',
+        typeRole: 'task',
+        labels: ['factory', 'design'],
+      });
+      const one = await adapter.create({ title: 'one', typeRole: 'task', labels: ['factory'] });
+      await adapter.create({ title: 'near', typeRole: 'task', labels: ['factory-hold'] });
+      const ids = async (labels: string[]) =>
+        (await adapter.query({ labels, orderBy: 'created' })).map((i) => i.id);
+      expect(await ids(['factory'])).toEqual([one.id, both.id]);
+      expect(await ids(['Factory', 'design'])).toEqual([both.id]);
+      expect(await ids(['no-such-label'])).toEqual([]);
+      expect(await ids([])).toHaveLength(3);
+    });
+
+    it('query orders by creation or by change, newest first, before it applies the limit', async () => {
+      const { adapter } = target.build({});
+      const first = await adapter.create({ title: 'first', typeRole: 'task' });
+      const second = await adapter.create({ title: 'second', typeRole: 'task' });
+      await adapter.update(first.id, { title: 'first, changed' });
+      const ids = async (orderBy: 'created' | 'updated', limit?: number) =>
+        (await adapter.query({ orderBy, limit })).map((i) => i.id);
+      expect(await ids('created')).toEqual([second.id, first.id]);
+      expect(await ids('updated')).toEqual([first.id, second.id]);
+      expect(await ids('updated', 1)).toEqual([first.id]);
+    });
+
     describe('link handling per manifest + policy', () => {
       it('native links succeed; flat providers emulate or error', async () => {
         const probe = target.build({});

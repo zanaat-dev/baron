@@ -3,6 +3,7 @@ import {
   type CiPort,
   type DeployPort,
   ISSUE_LINK_TYPES,
+  ISSUE_ORDERS,
   type IssueLinkType,
   type IssueQuery,
   type IssuesPort,
@@ -18,6 +19,7 @@ import {
   type WorkItemTypeRole,
   type WorkflowRole,
   isIssueLinkType,
+  isIssueOrder,
   isMergeStrategy,
   isPrIssueRelation,
   isPrStateFilter,
@@ -389,6 +391,14 @@ async function dispatchOp(ports: RecipePorts, op: RecipeOp, params: Params): Pro
       const limit = optNum(params, 'limit', op);
       const assignee = optStr(params, 'assignee', op);
       const iteration = optStr(params, 'iteration', op);
+      const labels = optStrArray(params, 'labels', op);
+      const orderBy = optStr(params, 'orderBy', op);
+      if (orderBy !== undefined && !isIssueOrder(orderBy)) {
+        throw new BaronError(
+          `Step '${op}' 'orderBy'='${orderBy}' must be one of ${ISSUE_ORDERS.join(', ')}.`,
+          ARGS,
+        );
+      }
       const query: IssueQuery = {
         ...(optStr(params, 'role', op) !== undefined ? { role: reqRole(params, 'role', op) } : {}),
         ...(optStr(params, 'typeRole', op) !== undefined
@@ -396,6 +406,8 @@ async function dispatchOp(ports: RecipePorts, op: RecipeOp, params: Params): Pro
           : {}),
         ...(assignee !== undefined ? { assignee } : {}),
         ...(iteration !== undefined ? { iteration } : {}),
+        ...(labels !== undefined ? { labels } : {}),
+        ...(orderBy !== undefined ? { orderBy } : {}),
         ...(limit !== undefined ? { limit } : {}),
       };
       return issues(ports, op).query(query);

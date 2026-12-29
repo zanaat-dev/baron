@@ -13,7 +13,7 @@ import {
   TransitionFieldsRequiredError,
   TransitionNotPermittedError,
 } from './errors.js';
-import type { Issue, IssueComment, IssueDraft, IssueQuery } from './issue.js';
+import type { Issue, IssueComment, IssueDraft, IssueOrder, IssueQuery } from './issue.js';
 import { ITERATION_CURRENT, type Iteration } from './iteration.js';
 import type { IssueLinkType } from './links.js';
 import type { Logger } from './logger.js';
@@ -145,8 +145,12 @@ export interface NativeQuery {
    */
   readonly targets?: readonly NativeTarget[] | undefined;
   readonly nativeType?: string | undefined;
-  /** Provider-native user handle, or the '@me' sentinel the transport resolves natively. */
+  /** Provider-native user handle, or the '@me' / '@others' sentinel the transport resolves natively. */
   readonly assignee?: string | undefined;
+  /** All of these must be on the item; whole names, compared without regard to case. Never empty. */
+  readonly labels?: readonly string[] | undefined;
+  /** Newest first by this; the provider's own order when absent. */
+  readonly orderBy?: IssueOrder | undefined;
   /** Resolved iteration path (the '@current' sentinel is resolved to a path before this). */
   readonly iterationPath?: string | undefined;
   readonly limit?: number | undefined;
@@ -765,6 +769,8 @@ export class BaseIssuesAdapter implements IssuesPort {
       ...(roleTargets !== undefined ? { targets: roleTargets } : {}),
       ...(nativeType !== undefined ? { nativeType } : {}),
       ...(filter.assignee !== undefined ? { assignee: filter.assignee } : {}),
+      ...(filter.labels !== undefined && filter.labels.length > 0 ? { labels: filter.labels } : {}),
+      ...(filter.orderBy !== undefined ? { orderBy: filter.orderBy } : {}),
       ...(iterationPath !== undefined ? { iterationPath } : {}),
       // When the type filter is emulated, `limit` cannot be a transport hint: the transport would
       // return that many items of every type and the filter would then cut it below what was asked

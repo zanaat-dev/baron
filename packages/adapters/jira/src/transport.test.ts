@@ -198,6 +198,16 @@ describe('the Jira transport speaks REST v2 the way Jira expects', () => {
     });
   });
 
+  it("asks for every label, for '@others' without the unassigned, and for the order", async () => {
+    const { t, sent } = transport([{ body: { issues: [] } }]);
+    await t.queryIssues({ assignee: '@others', labels: ['factory', 'design'], orderBy: 'created' });
+    const search = sent.find((s) => s.url.endsWith('/search/jql'));
+    expect((search?.body as { jql: string }).jql).toBe(
+      'project = "PROJ" AND assignee is not EMPTY AND assignee != currentUser() ' +
+        'AND labels = "factory" AND labels = "design" ORDER BY created DESC',
+    );
+  });
+
   it('escapes a status name that would otherwise break out of its JQL literal', async () => {
     const { t, sent } = transport([{ body: { issues: [] } }]);
     await t.queryIssues({ targets: [{ [JIRA_STATE_KEY]: 'Won\'t "Do" \\ ever' }] });

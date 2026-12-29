@@ -173,7 +173,8 @@ export const CONSOLIDATED_ISSUE_DEFINITIONS: readonly ToolDefinition[] = [
     description:
       'Read work items. ops: `get` (id) → one normalized issue; `comments` (id) → its comments, ' +
       'oldest first; `query` (role / typeRole / ' +
-      'assignee, `@me` allowed / iteration, `@current` allowed / limit) → a filtered list; ' +
+      'assignee, `@me` and `@others` allowed / labels, all of them / iteration, `@current` allowed ' +
+      '/ orderBy `updated` or `created`, newest first / limit) → a filtered list; ' +
       "`iterations` (no args) → the provider's sprints, each with a `current` flag, empty where the " +
       'provider has none.',
     inputSchema: schemaOf(TOOL_NAMES.issueRead, {
@@ -181,6 +182,8 @@ export const CONSOLIDATED_ISSUE_DEFINITIONS: readonly ToolDefinition[] = [
       role: { type: 'string' },
       typeRole: { type: 'string' },
       assignee: { type: 'string' },
+      labels: { type: 'array', items: { type: 'string' } },
+      orderBy: { type: 'string' },
       iteration: { type: 'string' },
       limit: { type: 'integer', minimum: 1 },
     }),

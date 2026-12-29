@@ -1,5 +1,6 @@
 import {
   ASSIGNEE_ME,
+  ASSIGNEE_OTHERS,
   BaronError,
   type IssuesTransport,
   type NativeComment,
@@ -90,7 +91,8 @@ export function createGithubTransport(options: GithubTransportOptions): IssuesTr
     discriminator: discriminator ?? data.state ?? GH_STATE.OPEN,
     parentId: undefined,
     labels: labelNames(data.labels),
-    assignee: data.assignee?.login ?? undefined,
+    // Found live: the pinned REST version (2026-03-10) no longer returns `assignee`, only the list.
+    assignee: data.assignees?.[0]?.login,
     url: data.html_url,
   });
 
@@ -311,9 +313,21 @@ export function createGithubTransport(options: GithubTransportOptions): IssuesTr
           : stateValue === GH_STATE.OPEN
             ? GH_STATE.OPEN
             : 'all';
-      const { limit } = query;
+      const { limit, orderBy } = query;
+      // GitHub has "anyone" ('*') but no "anyone else", so '@others' asks for the first and drops
+      // what is mine below.
+      const notMe =
+        query.assignee === ASSIGNEE_OTHERS ? await resolveAssignee(ASSIGNEE_ME) : undefined;
       const assignee =
-        query.assignee === undefined ? undefined : await resolveAssignee(query.assignee);
+        query.assignee === undefined
+          ? undefined
+          : notMe !== undefined
+            ? '*'
+            : await resolveAssignee(query.assignee);
+      // The API takes labels as one comma-separated string and requires all of them. A name with a
+      // comma in it cannot be sent that way, so every wanted label is also checked on the item.
+      const wanted = (query.labels ?? []).map((name) => name.toLowerCase());
+      const labels = [label, ...wanted].filter((l) => l !== undefined && !l.includes(','));
 
       // Paginate (per_page caps at 100) and stop once `limit` non-PR issues are collected, so a
       // limit > 100 is honored rather than silently truncated. GitHub models PRs as issues — skip
@@ -323,13 +337,18 @@ export function createGithubTransport(options: GithubTransportOptions): IssuesTr
         owner,
         repo,
         state,
-        ...(label !== undefined ? { labels: label } : {}),
+        ...(labels.length > 0 ? { labels: labels.join(',') } : {}),
+        ...(orderBy !== undefined ? { sort: orderBy, direction: 'desc' as const } : {}),
         ...(assignee !== undefined ? { assignee } : {}),
         per_page: 100,
       })) {
         for (const item of data) {
           if (item.pull_request !== undefined) continue;
-          results.push(toNative(item as unknown as IssueResponse));
+          if (notMe !== undefined && item.assignees?.some((a) => a.login === notMe)) continue;
+          const native = toNative(item as unknown as IssueResponse);
+          const has = new Set(native.labels.map((name) => name.toLowerCase()));
+          if (wanted.some((name) => !has.has(name))) continue;
+          results.push(native);
           if (limit !== undefined && results.length >= limit) return results;
         }
       }
