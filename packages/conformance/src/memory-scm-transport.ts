@@ -76,6 +76,22 @@ export function createMemoryScmTransport(opts: MemoryScmTransportOptions = {}): 
       return branch;
     },
 
+    async listBranchHeads(prefix: string) {
+      return [...branches.values()]
+        .filter((branch) => branch.name.startsWith(prefix))
+        .map(({ name, sha }) => ({ name, sha }));
+    },
+
+    async readCommits(shas: readonly string[]) {
+      return shas.map((sha) => ({
+        sha,
+        author: 'mem-user',
+        authorName: 'Mem User',
+        authorEmail: 'mem-user@example.test',
+        committedAt: '2026-01-01T00:00:00.000Z',
+      }));
+    },
+
     async createPullRequest(input: NativePullRequestInput): Promise<NativePullRequest> {
       prSeq += 1;
       const pr: NativePullRequest = {

@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   getPullRequestWorkItemRefs: vi.fn(),
   updatePullRequest: vi.fn(),
   getPullRequests: vi.fn(),
+  getRefs: vi.fn(),
+  getCommitsBatch: vi.fn(),
   getPullRequestIterations: vi.fn(),
   getPullRequestIterationChanges: vi.fn(),
   getPolicyEvaluations: vi.fn(),
@@ -26,6 +28,8 @@ vi.mock('azure-devops-node-api', () => ({
         getPullRequestWorkItemRefs: mocks.getPullRequestWorkItemRefs,
         updatePullRequest: mocks.updatePullRequest,
         getPullRequests: mocks.getPullRequests,
+        getRefs: mocks.getRefs,
+        getCommitsBatch: mocks.getCommitsBatch,
         getPullRequestIterations: mocks.getPullRequestIterations,
         getPullRequestIterationChanges: mocks.getPullRequestIterationChanges,
       }),
@@ -365,6 +369,46 @@ describe('azure scm findPullRequestByBranch', () => {
       state: 'merged',
       mergeSha: '8d5a750e',
     });
+  });
+});
+
+describe('azure scm branches', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('asks for the refs under the prefix and names them as branches', async () => {
+    mocks.getRefs.mockResolvedValue([{ name: 'refs/heads/feature/1-a', objectId: 's1' }]);
+    expect(await transport().listBranchHeads('feature/')).toEqual([
+      { name: 'feature/1-a', sha: 's1' },
+    ]);
+    expect(mocks.getRefs).toHaveBeenCalledWith('repo', 'proj', 'heads/feature/');
+  });
+
+  it('reads a hundred commits a call, with the author git recorded and the committer date', async () => {
+    mocks.getCommitsBatch.mockImplementation(async ({ ids }: { ids: string[] }) =>
+      ids.map((commitId) => ({
+        commitId,
+        author: { name: 'Kim', email: 'kim@example.test', date: new Date('2026-10-01T00:00:00Z') },
+        committer: { name: 'Lee', date: new Date('2026-10-06T12:00:00Z') },
+      })),
+    );
+    const commits = await transport().readCommits(Array.from({ length: 101 }, (_, i) => `s${i}`));
+    expect(commits).toHaveLength(101);
+    // `top` is sent: left out, the size of the answer is Azure's to choose.
+    expect(mocks.getCommitsBatch.mock.calls.map((call) => call[4])).toEqual([100, 1]);
+    expect(commits[0]).toEqual({
+      sha: 's0',
+      authorName: 'Kim',
+      authorEmail: 'kim@example.test',
+      committedAt: '2026-10-06T12:00:00.000Z',
+    });
+  });
+
+  it('fails when Azure answers with nothing, which is a 404 and not an empty list', async () => {
+    mocks.getRefs.mockResolvedValue(null);
+    mocks.getCommitsBatch.mockResolvedValue(null);
+    const code = 'BRANCHES_UNREADABLE';
+    await expect(transport().listBranchHeads('')).rejects.toMatchObject({ code });
+    await expect(transport().readCommits(['s1'])).rejects.toMatchObject({ code });
   });
 });
 

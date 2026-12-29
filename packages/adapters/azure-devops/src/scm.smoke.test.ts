@@ -28,6 +28,11 @@ describe.skipIf(!live)('azure-devops scm live smoke', () => {
     const branch = await adapter.createBranch({ name, fromBranch: base });
     expect(branch.sha).toBeTruthy();
 
+    const { branches } = await adapter.listBranches({ prefix: name });
+    expect(branches).toMatchObject([{ name, sha: branch.sha }]);
+    expect(branches[0]?.authorName).toBeTruthy();
+    expect(branches[0]?.committedAt).toBeTruthy();
+
     const pr = await adapter.createPullRequest({
       title: 'baron scm smoke',
       sourceBranch: name,

@@ -256,6 +256,40 @@ export function runScmConformance(target: ScmConformanceTarget): void {
       }
     });
 
+    it('listBranches lists the branches under a prefix, by name, with who last committed', async () => {
+      const { adapter } = target.build();
+      for (const name of ['feature/2-b', 'feature/1-a', 'bug/3-c']) {
+        await adapter.createBranch({ name, fromBranch: 'main' });
+      }
+      const { branches, truncated } = await adapter.listBranches({ prefix: 'feature/' });
+      expect(branches.map((b) => b.name)).toEqual(['feature/1-a', 'feature/2-b']);
+      expect(truncated).toBe(false);
+      for (const branch of branches) {
+        expect(branch.sha).toBeTruthy();
+        expect(branch.authorName).toBeTruthy();
+        expect(new Date(branch.committedAt ?? '').toISOString()).toBe(branch.committedAt);
+      }
+      const all = await adapter.listBranches();
+      expect(all.branches.map((b) => b.name)).toEqual(['bug/3-c', 'feature/1-a', 'feature/2-b']);
+      expect(await adapter.listBranches({ prefix: 'nobody/' })).toEqual({
+        branches: [],
+        truncated: false,
+      });
+    });
+
+    it('listBranches says when it cut the list, and refuses what would read as an empty one', async () => {
+      const { adapter } = target.build();
+      await adapter.createBranch({ name: 'feature/a', fromBranch: 'main' });
+      await adapter.createBranch({ name: 'feature/b', fromBranch: 'main' });
+      const cut = await adapter.listBranches({ limit: 1 });
+      expect(cut.branches.map((b) => b.name)).toEqual(['feature/a']);
+      expect(cut.truncated).toBe(true);
+      await expect(adapter.listBranches({ limit: 0 })).rejects.toThrow(/limit/);
+      await expect(adapter.listBranches({ prefix: 'feature/*' })).rejects.toMatchObject({
+        code: 'INVALID_PREFIX',
+      });
+    });
+
     it('setAutoComplete arms and disarms an open PR, and the status shows it', async () => {
       const { adapter } = target.build();
       if (!adapter.manifest.scm.autoComplete) return;

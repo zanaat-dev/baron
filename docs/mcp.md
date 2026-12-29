@@ -38,7 +38,7 @@ Tokens for other providers are read when the server starts, so replacing one sti
 | `baron_issue_read` | issues | `get` · `comments` (oldest first, to check before posting evidence twice) · `query` · `iterations` · `classify` · `trace` (issue → branch → PR + checks → CI runs, including a merged PR's build on its target branch → deployment in one read; unfilled parts are `null` and explained in `missing`) |
 | `baron_issue_write` | issues | `create` · `update` · `comment` · `assign` · `link` · `set_iteration` |
 | `baron_issue_move` | issues | `transition` · `reconcile` · `block` · `unblock` — the semantic role layer, plus the orthogonal blocked flag |
-| `baron_scm_read` | scm | `pr_status` · `pr_for_branch` · `pr_list` · `pr_files` |
+| `baron_scm_read` | scm | `pr_status` · `pr_for_branch` · `pr_list` · `pr_files` · `branches` (by name prefix, with who last committed and when) |
 | `baron_scm_write` | scm | `branch_create` · `pr_create` · `pr_thread` · `pr_ready` · `pr_merge` · `pr_auto_complete` (merge once the policies pass) · `pr_update` (title, description) |
 | `baron_ci_read` | ci | `pipelines` · `runs` (by pipeline, branch, pull request or commit `sha`) · `run_get` · `run_logs` |
 | `baron_ci_run` | ci | `trigger` · `cancel` |

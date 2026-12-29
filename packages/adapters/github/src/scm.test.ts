@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   getRef: vi.fn(),
   createRef: vi.fn(),
+  listMatchingRefs: vi.fn(),
+  paginate: vi.fn(),
   prGet: vi.fn(),
   prList: vi.fn(),
   listFiles: vi.fn(),
@@ -33,6 +35,7 @@ vi.mock('octokit', () => ({
       // a permission-error hook on it.
       hook: { before: vi.fn(), error: vi.fn() },
       graphql: mocks.graphql,
+      paginate: mocks.paginate,
       rest: {
         pulls: {
           create: mocks.create,
@@ -42,7 +45,11 @@ vi.mock('octokit', () => ({
           update: mocks.pullsUpdate,
           listReviews: mocks.listReviews,
         },
-        git: { getRef: mocks.getRef, createRef: mocks.createRef },
+        git: {
+          getRef: mocks.getRef,
+          createRef: mocks.createRef,
+          listMatchingRefs: mocks.listMatchingRefs,
+        },
         checks: { listForRef: mocks.checksListForRef },
         actions: { listWorkflowRunsForRepo: mocks.listWorkflowRuns },
         repos: { get: vi.fn(), getCombinedStatusForRef: mocks.combinedStatus },
@@ -471,6 +478,84 @@ describe('github scm findPullRequestByBranch', () => {
     const pr = await transport().findPullRequestByBranch('task/237-x', 'open');
     expect(pr).toMatchObject({ state: 'open', mergeSha: undefined });
     expect(mocks.graphql).not.toHaveBeenCalled();
+  });
+});
+
+describe('github scm branches', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('asks for the refs under the prefix, every page of them, and names them as branches', async () => {
+    mocks.paginate.mockResolvedValueOnce([
+      { ref: 'refs/heads/feature/1-a', object: { sha: 's1' } },
+      { ref: 'refs/heads/feature/2-b', object: { sha: 's2' } },
+    ]);
+    expect(await transport().listBranchHeads('feature/')).toEqual([
+      { name: 'feature/1-a', sha: 's1' },
+      { name: 'feature/2-b', sha: 's2' },
+    ]);
+    expect(mocks.paginate).toHaveBeenCalledWith(mocks.listMatchingRefs, {
+      owner: 'o',
+      repo: 'r',
+      ref: 'heads/feature/',
+    });
+  });
+
+  it('reads a hundred commits a call and skips one GitHub does not have', async () => {
+    const commit = (oid: string) => ({
+      oid,
+      committedDate: '2026-10-06T12:00:00Z',
+      author: { name: 'Kim', email: 'kim@example.test', user: { login: 'kim' } },
+    });
+    mocks.graphql.mockImplementation(async (_query, { owner, repo, ...oids } = {}) => ({
+      repository: Object.fromEntries(
+        Object.entries(oids).map(([alias, oid]) => [
+          alias,
+          oid === 's7' ? null : commit(String(oid)),
+        ]),
+      ),
+    }));
+    const commits = await transport().readCommits(Array.from({ length: 101 }, (_, i) => `s${i}`));
+    expect(mocks.graphql).toHaveBeenCalledTimes(2);
+    expect(commits).toHaveLength(100);
+    expect(commits[0]).toEqual({
+      sha: 's0',
+      author: 'kim',
+      authorName: 'Kim',
+      authorEmail: 'kim@example.test',
+      committedAt: '2026-10-06T12:00:00.000Z',
+    });
+  });
+
+  it('leaves the account out when the email belongs to none', async () => {
+    mocks.graphql.mockResolvedValueOnce({
+      repository: {
+        c0: {
+          oid: 's1',
+          committedDate: '2026-10-06T12:00:00Z',
+          author: { name: 'Lee', email: 'lee@localhost', user: null },
+        },
+      },
+    });
+    const [commit] = await transport().readCommits(['s1']);
+    expect(commit).toMatchObject({ authorName: 'Lee', authorEmail: 'lee@localhost' });
+    expect(commit?.author).toBeUndefined();
+  });
+
+  it("names a bot by its noreply address, as the bot's pull requests do", async () => {
+    mocks.graphql.mockResolvedValueOnce({
+      repository: {
+        c0: {
+          oid: 's1',
+          committedDate: '2026-10-06T12:00:00Z',
+          author: {
+            name: 'my-agent[bot]',
+            email: '123+my-agent[bot]@users.noreply.github.com',
+            user: null,
+          },
+        },
+      },
+    });
+    expect((await transport().readCommits(['s1']))[0]?.author).toBe('my-agent[bot]');
   });
 });
 

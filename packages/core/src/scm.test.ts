@@ -17,6 +17,12 @@ const transport: ScmTransport = {
       draft: input.draft,
     };
   },
+  async listBranchHeads() {
+    return [];
+  },
+  async readCommits() {
+    return [];
+  },
   async addPullRequestThread() {
     return { id: 'thread1' };
   },
@@ -208,6 +214,82 @@ describe('BaseScmAdapter listPrs', () => {
     for (const limit of [0, 1.5, 1001, Number.NaN]) {
       await expect(adapter.listPrs({ limit })).rejects.toMatchObject({ code: 'INVALID_LIMIT' });
     }
+  });
+});
+
+describe('BaseScmAdapter listBranches', () => {
+  function build(heads: { name: string; sha: string }[], known: string[]) {
+    const asked: unknown[] = [];
+    const logger = new RecordingLogger();
+    const adapter = new BaseScmAdapter(
+      withDraft,
+      {
+        ...transport,
+        async listBranchHeads(prefix) {
+          asked.push(prefix);
+          return heads;
+        },
+        async readCommits(shas) {
+          asked.push(shas);
+          return known.map((sha) => ({ sha, author: `author-${sha}` }));
+        },
+      },
+      {},
+      logger,
+    );
+    return { adapter, asked, logger };
+  }
+
+  it('sorts, keeps the exact prefix, and reads only the commits it lists, each once', async () => {
+    const { adapter, asked, logger } = build(
+      [
+        { name: 'feature/c', sha: 's3' },
+        { name: 'feature/b', sha: 's1' },
+        { name: 'Feature/x', sha: 's9' },
+        { name: 'feature/a', sha: 's1' },
+      ],
+      ['s1'],
+    );
+    const list = await adapter.listBranches({ prefix: 'refs/heads/feature/', limit: 2 });
+    expect(asked).toEqual(['feature/', ['s1']]);
+    expect(list.branches.map((b) => [b.name, b.author])).toEqual([
+      ['feature/a', 'author-s1'],
+      ['feature/b', 'author-s1'],
+    ]);
+    expect(list.truncated).toBe(true);
+    expect(logger.entries).toHaveLength(0);
+  });
+
+  it('keeps a branch whose commit the provider did not return, and says so', async () => {
+    const { adapter, logger } = build([{ name: 'feature/a', sha: 's1' }], []);
+    const { branches } = await adapter.listBranches();
+    expect(branches[0]).toMatchObject({ name: 'feature/a', sha: 's1' });
+    expect(branches[0]?.author).toBeUndefined();
+    expect(logger.entries).toMatchObject([
+      { level: 'warn', message: expect.stringContaining('feature/a') },
+    ]);
+  });
+
+  it('asks for no commits when no branch matches', async () => {
+    const { adapter, asked } = build([], []);
+    expect(await adapter.listBranches({ prefix: 'x/' })).toEqual({
+      branches: [],
+      truncated: false,
+    });
+    expect(asked).toEqual(['x/']);
+  });
+
+  it('refuses a pattern and a limit out of range before asking the provider', async () => {
+    const { adapter, asked } = build([], []);
+    await expect(adapter.listBranches({ prefix: 'feature/*' })).rejects.toMatchObject({
+      code: 'INVALID_PREFIX',
+    });
+    for (const limit of [0, 1.5, 1001]) {
+      await expect(adapter.listBranches({ limit })).rejects.toMatchObject({
+        code: 'INVALID_LIMIT',
+      });
+    }
+    expect(asked).toEqual([]);
   });
 });
 

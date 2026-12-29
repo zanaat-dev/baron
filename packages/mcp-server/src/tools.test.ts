@@ -691,6 +691,20 @@ describe('callScmTool', () => {
     expect((await call(SCM_TOOL_NAMES.prUpdate, { ...id, title: 'New' })).title).toBe('New');
   });
 
+  it('branches lists the remote branches under a prefix with their last author', async () => {
+    const port = scmPort();
+    for (const name of ['feature/236-b', 'feature/236-a', 'bug/7-c']) {
+      await callScmTool(port, SCM_TOOL_NAMES.branchCreate, { name });
+    }
+    const read = async (args: Record<string, unknown>) =>
+      JSON.parse((await callScmTool(port, SCM_TOOL_NAMES.branches, args)).content[0]?.text ?? '{}');
+    expect(await read({ prefix: 'feature/236-', limit: 1 })).toMatchObject({
+      truncated: true,
+      branches: [{ name: 'feature/236-a', author: 'mem-user' }],
+    });
+    expect((await read({})).branches).toHaveLength(3);
+  });
+
   it('pr_list refuses a state it does not know', async () => {
     const result = await callScmTool(scmPort(), SCM_TOOL_NAMES.prList, { state: 'active' });
     expect(result.structuredContent?.code).toBe('INVALID_ARGS');
