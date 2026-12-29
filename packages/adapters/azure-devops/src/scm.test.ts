@@ -650,7 +650,17 @@ describe('azure scm re-queue stale checks', () => {
     });
   });
 
-  it('says so when Azure refuses a re-queue, naming what was queued before it', async () => {
+  it('leaves a rejected policy Azure will not queue again, and still queues the expired one', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(evaluation('e1', 'rejected', true, 'Required reviewers'), evaluation('e2', 'expired')),
+    );
+    mocks.requeueEvaluation
+      .mockResolvedValueOnce({ statusCode: 400, result: null })
+      .mockResolvedValueOnce({ statusCode: 200, result: {} });
+    expect(await transport().requeueStaleChecks('9')).toEqual(['Build']);
+  });
+
+  it('says so when Azure refuses to re-queue an expired policy, naming what was queued', async () => {
     mocks.getPolicyEvaluations.mockResolvedValue(
       listed(evaluation('e1', 'expired'), evaluation('e2', 'expired', true, 'Other')),
     );
@@ -659,7 +669,7 @@ describe('azure scm re-queue stale checks', () => {
       .mockResolvedValueOnce({ statusCode: 403, result: null });
     await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
       code: 'REQUEUE_REFUSED',
-      message: expect.stringContaining('Queued before it: Build'),
+      message: expect.stringContaining('Queued: Build'),
     });
   });
 });

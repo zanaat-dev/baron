@@ -102,6 +102,11 @@ function policyArtifactId(projectId: string, pullRequestId: string): string {
   return `vstfs:///CodeReview/CodeReviewId/${projectId}/${pullRequestId}`;
 }
 
+/** The provider would not read the policy evaluations, so "nothing is stale" cannot be claimed. */
+export const POLICY_EVALUATIONS_UNREADABLE = 'POLICY_EVALUATIONS_UNREADABLE';
+/** The provider refused to queue an expired check again. */
+export const REQUEUE_REFUSED = 'REQUEUE_REFUSED';
+
 export const COMPLETION_TIMEOUT_MS = 20_000;
 export const COMPLETION_POLL_MS = 1_000;
 
@@ -699,7 +704,7 @@ export function createAzureDevOpsScmTransport(
         throw new BaronError(
           `Azure DevOps did not say which project pull request ${pullRequestId} belongs to, so its ` +
             'policy evaluations cannot be read.',
-          'POLICY_EVALUATIONS_UNREADABLE',
+          POLICY_EVALUATIONS_UNREADABLE,
         );
       }
       const rest = (await policyApi()).rest;
@@ -712,10 +717,11 @@ export function createAzureDevOpsScmTransport(
         throw new BaronError(
           `Azure DevOps did not return the policy evaluations of pull request ${pullRequestId} ` +
             `(HTTP ${listed.statusCode}).`,
-          'POLICY_EVALUATIONS_UNREADABLE',
+          POLICY_EVALUATIONS_UNREADABLE,
         );
       }
       const queued: string[] = [];
+      const refusedExpired: string[] = [];
       for (const record of listed.result.value ?? []) {
         if (record.configuration?.isEnabled !== true) continue;
         if (record.status !== POLICY_STATUS.EXPIRED && record.status !== POLICY_STATUS.REJECTED) {
@@ -725,16 +731,22 @@ export function createAzureDevOpsScmTransport(
         const url =
           `${orgUrl}/${encodeURIComponent(project)}/_apis/policy/evaluations/` +
           `${encodeURIComponent(record.evaluationId)}?api-version=${POLICY_EVALUATIONS_API_VERSION}`;
+        const label = record.configuration?.type?.displayName ?? record.evaluationId;
         const response = await rest.update<unknown>(url, {});
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          throw new BaronError(
-            `Azure DevOps refused to re-queue '${record.configuration?.type?.displayName ?? record.evaluationId}' ` +
-              `on pull request ${pullRequestId} (HTTP ${response.statusCode}). Queued before it: ` +
-              `${queued.length === 0 ? 'none' : queued.join(', ')}.`,
-            'REQUEUE_REFUSED',
-          );
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          queued.push(label);
+        } else if (record.status === POLICY_STATUS.EXPIRED) {
+          refusedExpired.push(`${label} (HTTP ${response.statusCode})`);
         }
-        queued.push(record.configuration?.type?.displayName ?? record.evaluationId);
+        // A rejected policy Azure will not queue again (required reviewers, say) is a verdict, not
+        // a stale check: leave it, the status read still reports it as failed.
+      }
+      if (refusedExpired.length > 0) {
+        throw new BaronError(
+          `Azure DevOps refused to re-queue an expired policy on pull request ${pullRequestId}: ` +
+            `${refusedExpired.join(', ')}. Queued: ${queued.length === 0 ? 'none' : queued.join(', ')}.`,
+          REQUEUE_REFUSED,
+        );
       }
       return queued;
     },

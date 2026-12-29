@@ -122,6 +122,7 @@ export const githubScmManifest: ScmManifest = {
  * Check-suite conclusions that are over and did not pass. `action_required` is left out: it waits
  * for a person to approve, and asking again would only add a second prompt.
  */
+const SUITE_STATUS_COMPLETED = 'completed';
 const STALE_SUITE_CONCLUSIONS: readonly (string | null)[] = [
   'failure',
   'timed_out',
@@ -758,16 +759,35 @@ export function createGithubScmTransport(options: GithubTransportOptions): ScmTr
         ref: pr.head.sha,
         per_page: PAGE,
       });
+      // Past one page the rest would read as "nothing was stale".
+      if (data.total_count > data.check_suites.length) {
+        throw new BaronError(
+          `Pull request ${pullRequestId} has ${data.total_count} check suites, more than the ` +
+            `${data.check_suites.length} one read returns; refusing to re-queue a partial view.`,
+          'CHECK_SUITES_TRUNCATED',
+        );
+      }
       const stale = data.check_suites.filter(
         (suite) =>
-          suite.status === 'completed' && STALE_SUITE_CONCLUSIONS.includes(suite.conclusion),
+          suite.status === SUITE_STATUS_COMPLETED &&
+          STALE_SUITE_CONCLUSIONS.includes(suite.conclusion),
       );
       const queued: string[] = [];
       for (const suite of stale) {
-        await octokit.rest.checks.rerequestSuite({ owner, repo, check_suite_id: suite.id });
+        try {
+          await octokit.rest.checks.rerequestSuite({ owner, repo, check_suite_id: suite.id });
+        } catch (error) {
+          // Say what already went, so a retry does not start those again unknowingly.
+          if (queued.length === 0) throw error;
+          throw new BaronError(
+            `Re-queued ${queued.join(', ')} on pull request ${pullRequestId}, then GitHub refused ` +
+              `check suite ${suite.id}: ${error instanceof Error ? error.message : String(error)}`,
+            'REQUEUE_REFUSED',
+          );
+        }
         queued.push(suite.app?.name ?? `check suite ${suite.id}`);
       }
-      return queued;
+      return [...new Set(queued)];
     },
 
     async getPullRequestStatus(pullRequestId: string): Promise<PullRequestStatus> {

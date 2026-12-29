@@ -764,6 +764,28 @@ describe('github scm re-queue stale checks', () => {
     expect(mocks.rerequestSuite.mock.calls.map((c) => c[0].check_suite_id)).toEqual([1, 4]);
   });
 
+  it('says what it already re-requested when GitHub refuses a later suite', async () => {
+    mocks.listSuitesForRef.mockResolvedValue({
+      data: {
+        check_suites: [suite(1, 'completed', 'failure', 'CI'), suite(4, 'completed', 'failure')],
+      },
+    });
+    mocks.rerequestSuite.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('nope'));
+    await expect(transport().requeueStaleChecks('5')).rejects.toMatchObject({
+      code: 'REQUEUE_REFUSED',
+      message: expect.stringContaining('Re-queued CI'),
+    });
+  });
+
+  it('refuses a partial view of the suites rather than call it "nothing stale"', async () => {
+    mocks.listSuitesForRef.mockResolvedValue({
+      data: { total_count: 150, check_suites: [suite(2, 'completed', 'success')] },
+    });
+    await expect(transport().requeueStaleChecks('5')).rejects.toMatchObject({
+      code: 'CHECK_SUITES_TRUNCATED',
+    });
+  });
+
   it('queues nothing when nothing failed', async () => {
     mocks.listSuitesForRef.mockResolvedValue({
       data: { check_suites: [suite(2, 'completed', 'success')] },
