@@ -677,6 +677,20 @@ describe('callScmTool', () => {
     expect(JSON.parse(files.content[0]?.text ?? '{}').files[0].path).toBe('README.md');
   });
 
+  it('pr_auto_complete arms by default and disarms on request; pr_update changes the title', async () => {
+    const port = scmPort();
+    const call = async (name: string, args: Record<string, unknown>) =>
+      parse((await callScmTool(port, name, args)).content[0]?.text ?? '{}');
+    const pr = await call(SCM_TOOL_NAMES.prCreate, { title: 'PR', sourceBranch: 'feature/c' });
+    const id = { pullRequestId: pr.id };
+    expect((await call(SCM_TOOL_NAMES.prAutoComplete, id)).enabled).toBe(true);
+    expect((await call(SCM_TOOL_NAMES.prStatus, id)).autoComplete).toBe(true);
+    expect((await call(SCM_TOOL_NAMES.prAutoComplete, { ...id, enabled: false })).enabled).toBe(
+      false,
+    );
+    expect((await call(SCM_TOOL_NAMES.prUpdate, { ...id, title: 'New' })).title).toBe('New');
+  });
+
   it('pr_list refuses a state it does not know', async () => {
     const result = await callScmTool(scmPort(), SCM_TOOL_NAMES.prList, { state: 'active' });
     expect(result.structuredContent?.code).toBe('INVALID_ARGS');

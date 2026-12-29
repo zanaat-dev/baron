@@ -32,6 +32,8 @@ export const SCM_TOOL_NAMES = {
   prFiles: 'baron_scm_pr_files',
   prReady: 'baron_scm_pr_ready',
   prMerge: 'baron_scm_pr_merge',
+  prAutoComplete: 'baron_scm_pr_auto_complete',
+  prUpdate: 'baron_scm_pr_update',
 } as const;
 
 export const CI_TOOL_NAMES = {

@@ -452,6 +452,7 @@ async function dispatchOp(ports: RecipePorts, op: RecipeOp, params: Params): Pro
       return issues(ports, op).reconcile(reqStr(params, 'id', op));
     case RECIPE_OPS.scmPrReady:
       return scm(ports, op).markPrReady(reqStr(params, 'pullRequestId', op));
+    case RECIPE_OPS.scmPrAutoComplete:
     case RECIPE_OPS.scmPrMerge: {
       const strategy = optStr(params, 'strategy', op);
       if (strategy !== undefined && !isMergeStrategy(strategy)) {
@@ -461,11 +462,20 @@ async function dispatchOp(ports: RecipePorts, op: RecipeOp, params: Params): Pro
         );
       }
       const deleteSourceBranch = optBoolish(params, 'deleteSourceBranch', op);
-      return scm(ports, op).mergePr(reqStr(params, 'pullRequestId', op), {
+      const id = reqStr(params, 'pullRequestId', op);
+      const options = {
         ...(strategy !== undefined ? { strategy } : {}),
         ...(deleteSourceBranch !== undefined ? { deleteSourceBranch } : {}),
-      });
+      };
+      if (op === RECIPE_OPS.scmPrMerge) return scm(ports, op).mergePr(id, options);
+      const enabled = optBoolish(params, 'enabled', op) ?? true;
+      return scm(ports, op).setAutoComplete(id, { ...options, enabled });
     }
+    case RECIPE_OPS.scmPrUpdate:
+      return scm(ports, op).updatePr(reqStr(params, 'pullRequestId', op), {
+        title: optStr(params, 'title', op),
+        body: optStr(params, 'body', op),
+      });
     case RECIPE_OPS.scmPrStatus:
       return scm(ports, op).prStatus(reqStr(params, 'pullRequestId', op));
     case RECIPE_OPS.scmPrFind: {

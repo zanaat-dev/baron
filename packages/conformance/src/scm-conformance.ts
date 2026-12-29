@@ -256,6 +256,30 @@ export function runScmConformance(target: ScmConformanceTarget): void {
       }
     });
 
+    it('setAutoComplete arms and disarms an open PR, and the status shows it', async () => {
+      const { adapter } = target.build();
+      if (!adapter.manifest.scm.autoComplete) return;
+      const pr = await adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/arm' });
+      // Twice: a caller that resumes must be able to ask for the state it already set.
+      for (const enabled of [true, true, false, false]) {
+        const result = await adapter.setAutoComplete(pr.id, { enabled });
+        expect(result).toMatchObject({ pullRequestId: pr.id, enabled });
+        expect((await adapter.prStatus(pr.id)).autoComplete).toBe(enabled);
+      }
+      await adapter.mergePr(pr.id);
+      await expect(adapter.setAutoComplete(pr.id)).rejects.toMatchObject({
+        code: 'AUTO_COMPLETE_REFUSED',
+      });
+    });
+
+    it('updatePr changes what it is given and refuses to change nothing', async () => {
+      const { adapter } = target.build();
+      const pr = await adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/text' });
+      expect((await adapter.updatePr(pr.id, { title: 'New' })).title).toBe('New');
+      expect((await adapter.updatePr(pr.id, { body: 'after review' })).title).toBe('New');
+      await expect(adapter.updatePr(pr.id, {})).rejects.toMatchObject({ code: 'EMPTY_UPDATE' });
+    });
+
     it('addPullRequestThread returns a thread reference', async () => {
       const { adapter } = target.build();
       const pr = await adapter.createPullRequest({

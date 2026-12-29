@@ -1,4 +1,6 @@
 import {
+  AUTO_COMPLETE_REFUSED,
+  type AutoCompleteResult,
   BaronError,
   BaseScmAdapter,
   type ChangedFile,
@@ -23,6 +25,7 @@ import {
   type PrState,
   type PrStateFilter,
   type PullRequestStatus,
+  type PullRequestUpdate,
   type ReviewDecision,
   type ScmManifest,
   type ScmTransport,
@@ -580,6 +583,93 @@ export function createGithubScmTransport(options: GithubTransportOptions): ScmTr
       return { pullRequestId, sha: data.sha };
     },
 
+    async setAutoComplete(
+      pullRequestId: string,
+      options: MergeOptions & { readonly enabled: boolean },
+    ): Promise<AutoCompleteResult> {
+      const refuse = (reason: string): never => {
+        throw new BaronError(
+          `GitHub did not ${options.enabled ? 'arm' : 'disarm'} PR #${pullRequestId}: ${reason}`,
+          AUTO_COMPLETE_REFUSED,
+        );
+      };
+      const { repository } = await octokit.graphql<{
+        repository: {
+          deleteBranchOnMerge: boolean;
+          autoMergeAllowed: boolean;
+          pullRequest: {
+            id: string;
+            state: string;
+            autoMergeRequest: { mergeMethod: string } | null;
+          };
+        };
+      }>(
+        'query($owner: String!, $repo: String!, $pr: Int!) { repository(owner: $owner, name: $repo) { deleteBranchOnMerge autoMergeAllowed pullRequest(number: $pr) { id state autoMergeRequest { mergeMethod } } } }',
+        { owner, repo, pr: Number(pullRequestId) },
+      );
+      const { pullRequest: pr, deleteBranchOnMerge, autoMergeAllowed } = repository;
+      if (pr.state !== 'OPEN') refuse(`it is ${pr.state.toLowerCase()}.`);
+      const method =
+        options.strategy === undefined ? undefined : MERGE_METHOD[options.strategy].toUpperCase();
+      const current = pr.autoMergeRequest?.mergeMethod;
+      const mutate = (mutation: string, variables: Record<string, unknown> = {}) =>
+        octokit
+          .graphql(mutation, { pr: pr.id, ...variables })
+          .catch((error: unknown) => refuse(error instanceof Error ? error.message : `${error}`));
+
+      const fits = options.enabled
+        ? current !== undefined && (method === undefined || method === current)
+        : current === undefined;
+      if (!fits) {
+        if (options.enabled && !autoMergeAllowed) {
+          refuse(
+            'the repository does not allow auto-merge. Turn on "Allow auto-merge" in its settings.',
+          );
+        }
+        // Armed already means disarming, or another method: GitHub changes neither in place.
+        if (current !== undefined) {
+          await mutate(
+            'mutation($pr: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $pr}) { clientMutationId } }',
+          );
+        }
+        if (options.enabled) {
+          await mutate(
+            'mutation($pr: ID!, $method: PullRequestMergeMethod) { enablePullRequestAutoMerge(input: {pullRequestId: $pr, mergeMethod: $method}) { clientMutationId } }',
+            { method },
+          );
+        }
+      }
+      // The mutation throws when it is refused, so the state asked for is the state it holds.
+      return {
+        pullRequestId,
+        enabled: options.enabled,
+        ...(options.enabled ? { deleteSourceBranch: deleteBranchOnMerge } : {}),
+      };
+    },
+
+    async updatePullRequest(
+      pullRequestId: string,
+      update: PullRequestUpdate,
+    ): Promise<NativePullRequest> {
+      const { data } = await octokit.rest.pulls.update({
+        owner,
+        repo,
+        pull_number: Number(pullRequestId),
+        ...(update.title !== undefined ? { title: update.title } : {}),
+        ...(update.body !== undefined ? { body: update.body } : {}),
+      });
+      return {
+        id: String(data.number),
+        number: String(data.number),
+        title: data.title,
+        url: data.html_url,
+        sourceBranch: data.head.ref,
+        targetBranch: data.base.ref,
+        draft: data.draft ?? false,
+        state: data.merged ? 'merged' : data.state === 'closed' ? 'closed' : 'open',
+      };
+    },
+
     async getPullRequestStatus(pullRequestId: string): Promise<PullRequestStatus> {
       const prNum = Number(pullRequestId);
       const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: prNum });
@@ -627,6 +717,7 @@ export function createGithubScmTransport(options: GithubTransportOptions): ScmTr
         ...(pr.mergeable != null ? { mergeable: pr.mergeable } : {}),
         mergeability: toMergeability(pr.mergeable, pr.mergeable_state),
         checks,
+        autoComplete: pr.auto_merge != null,
         url: pr.html_url,
       };
     },

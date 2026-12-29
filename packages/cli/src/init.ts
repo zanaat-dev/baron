@@ -705,7 +705,7 @@ providers behind one contract, so speak its abstract vocabulary, never a vendor'
 - **Tools:** every write takes an \`op\`. \`baron_issue_read\` (get / query / iterations / classify),
   \`baron_issue_write\` (create / update / comment / assign / link / set_iteration),
   \`baron_issue_move\` (transition / reconcile / block / unblock), \`baron_scm_read\` and
-  \`baron_scm_write\` (branch_create / pr_create / pr_thread / pr_ready / pr_merge),
+  \`baron_scm_write\` (branch_create / pr_create / pr_thread / pr_ready / pr_merge / pr_auto_complete / pr_update),
   \`baron_recipe_list\` + \`baron_recipe_run\`, and \`baron_memory_append\` / \`baron_memory_query\`
   for durable decisions and follow-ups. Call \`baron_recipe_list\` if you are unsure what exists —
   do not guess a tool name.

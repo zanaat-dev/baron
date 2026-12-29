@@ -30,6 +30,8 @@ export const RECIPE_OPS = {
   scmPrFind: 'scm.pr.find',
   scmPrReady: 'scm.pr.ready',
   scmPrMerge: 'scm.pr.merge',
+  scmPrAutoComplete: 'scm.pr.autocomplete',
+  scmPrUpdate: 'scm.pr.update',
   ciRunTrigger: 'ci.run.trigger',
   ciRunCancel: 'ci.run.cancel',
   deployDeployments: 'deploy.deployments',

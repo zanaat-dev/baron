@@ -227,6 +227,8 @@ to text.
 | `scm.pr.find` | `sourceBranch`, `state?` (`open` default / `merged` / `closed` / `all`) | the most recent matching PR (with `state`, and `mergeSha` once merged: the commit the merge left on the target branch), or `null` |
 | `scm.pr.ready` | `pullRequestId` | the PR, taken out of draft |
 | `scm.pr.merge` | `pullRequestId`, `strategy?`, `deleteSourceBranch?` | `{ merged, sha }` — throws if the provider refuses |
+| `scm.pr.autocomplete` | `pullRequestId`, `enabled?` (default yes), `strategy?`, `deleteSourceBranch?` | `{ pullRequestId, enabled, deleteSourceBranch? }` — arms the PR to merge once its policies pass; throws if the provider refuses |
+| `scm.pr.update` | `pullRequestId`, `title?`, `body?` (replaces the whole description) | the PR |
 | `ci.run.trigger` | `pipelineId`, `ref?`, `variables?` | the triggered run |
 | `ci.run.cancel` | `runId` | the canceled run |
 | `deploy.deployments` | `environment?`, `limit?` | deployment list |

@@ -12,12 +12,14 @@ const mocks = vi.hoisted(() => ({
   getPullRequestIterations: vi.fn(),
   getPullRequestIterationChanges: vi.fn(),
   getPolicyEvaluations: vi.fn(),
+  connect: vi.fn(),
 }));
 
 vi.mock('azure-devops-node-api', () => ({
   // biome-ignore lint/complexity/useArrowFunction: vitest 4 calls a mocked class with new, and an arrow function cannot be constructed
   WebApi: vi.fn(function () {
     return {
+      connect: mocks.connect,
       getGitApi: async () => ({
         createPullRequest: mocks.createPullRequest,
         getPullRequestById: mocks.getPullRequestById,
@@ -460,5 +462,91 @@ describe('azure scm listPullRequestFiles', () => {
     await expect(transport().listPullRequestFiles('42')).rejects.toMatchObject({
       code: 'PR_FILES_UNREADABLE',
     });
+  });
+});
+
+describe('azure scm setAutoComplete', () => {
+  const NOBODY = '00000000-0000-0000-0000-000000000000';
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.connect.mockResolvedValue({ authenticatedUser: { id: 'me-guid' } });
+  });
+
+  it('arms an existing PR and keeps the completion options somebody already chose', async () => {
+    mocks.getPullRequestById.mockResolvedValue({
+      status: 1,
+      completionOptions: { mergeCommitMessage: 'kept', transitionWorkItems: true },
+    });
+    mocks.updatePullRequest.mockResolvedValue({ status: 1, autoCompleteSetBy: { id: 'me-guid' } });
+    expect(await transport().setAutoComplete('42', { enabled: true, strategy: 'squash' })).toEqual({
+      pullRequestId: '42',
+      enabled: true,
+      deleteSourceBranch: true,
+    });
+    expect(mocks.updatePullRequest.mock.calls[0]?.[0]).toEqual({
+      autoCompleteSetBy: { id: 'me-guid' },
+      completionOptions: {
+        mergeCommitMessage: 'kept',
+        mergeStrategy: 2,
+        deleteSourceBranch: true,
+        transitionWorkItems: false,
+      },
+    });
+  });
+
+  it('disarms by naming nobody, and leaves the completion options alone', async () => {
+    mocks.getPullRequestById.mockResolvedValue({ status: 1 });
+    mocks.updatePullRequest.mockResolvedValue({ status: 1, autoCompleteSetBy: { id: NOBODY } });
+    expect(await transport().setAutoComplete('42', { enabled: false })).toEqual({
+      pullRequestId: '42',
+      enabled: false,
+    });
+    expect(mocks.updatePullRequest.mock.calls[0]?.[0]).toEqual({
+      autoCompleteSetBy: { id: NOBODY },
+    });
+  });
+
+  it('refuses a finished PR, an answer that changed nothing, and an unreadable identity', async () => {
+    const refused = (t: ReturnType<typeof transport>, message: string) =>
+      expect(t.setAutoComplete('42', { enabled: true })).rejects.toMatchObject({
+        code: 'AUTO_COMPLETE_REFUSED',
+        message: expect.stringContaining(message),
+      });
+    mocks.getPullRequestById.mockResolvedValueOnce({ status: 3 });
+    await refused(transport(), 'it is merged');
+    mocks.getPullRequestById.mockResolvedValue({ status: 1 });
+    mocks.updatePullRequest.mockResolvedValueOnce({ status: 1 });
+    await refused(transport(), 'kept its state');
+
+    // The failed lookup is not remembered: the next call asks again and arms.
+    const same = transport();
+    mocks.connect.mockRejectedValueOnce(new Error('unreachable'));
+    await refused(same, 'identity');
+    mocks.updatePullRequest.mockResolvedValue({ status: 1, autoCompleteSetBy: { id: 'me-guid' } });
+    expect((await same.setAutoComplete('42', { enabled: true })).enabled).toBe(true);
+  });
+});
+
+describe('azure scm pull request text', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("names the limit when a description is over Azure's 4000 characters, before asking", async () => {
+    const t = transport();
+    const tooLong = { code: 'PR_BODY_TOO_LONG', message: expect.stringContaining('4001') };
+    await expect(t.updatePullRequest('42', { body: 'x'.repeat(4001) })).rejects.toMatchObject(
+      tooLong,
+    );
+    const draft = { title: 't', sourceBranch: 'a', targetBranch: 'dev', draft: false };
+    await expect(t.createPullRequest({ ...draft, body: 'x'.repeat(4001) })).rejects.toMatchObject(
+      tooLong,
+    );
+    expect(mocks.updatePullRequest).not.toHaveBeenCalled();
+    expect(mocks.createPullRequest).not.toHaveBeenCalled();
+  });
+
+  it('sends only the text it is given', async () => {
+    mocks.updatePullRequest.mockResolvedValue({ pullRequestId: 42, title: 'New', status: 1 });
+    expect((await transport().updatePullRequest('42', { title: 'New' })).title).toBe('New');
+    expect(mocks.updatePullRequest.mock.calls[0]?.[0]).toEqual({ title: 'New' });
   });
 });
