@@ -30,6 +30,7 @@ export const SCM_TOOL_NAMES = {
   prForBranch: 'baron_scm_pr_for_branch',
   prList: 'baron_scm_pr_list',
   prFiles: 'baron_scm_pr_files',
+  branches: 'baron_scm_branches',
   prReady: 'baron_scm_pr_ready',
   prMerge: 'baron_scm_pr_merge',
   prAutoComplete: 'baron_scm_pr_auto_complete',

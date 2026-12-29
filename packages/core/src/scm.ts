@@ -44,6 +44,46 @@ export interface BranchRef {
   readonly created: boolean;
 }
 
+/** What `scm.branches` searches by. */
+export interface BranchQuery {
+  /** Only branches whose name starts with exactly this (`feature/236-`). Every branch when omitted. */
+  readonly prefix?: string | undefined;
+  /** At most this many, in name order. Defaults to {@link BRANCH_LIST_DEFAULT_LIMIT}. */
+  readonly limit?: number | undefined;
+}
+
+export const BRANCH_LIST_DEFAULT_LIMIT = 100;
+export const BRANCH_LIST_MAX_LIMIT = 1000;
+
+/**
+ * A branch on the remote and who last committed to it: what an orchestrator reads to tell whether
+ * somebody already works on an item. The commit's fields are absent when the provider returned no
+ * commit for the head, which is "unknown", never "nobody".
+ *
+ * Git records no owner for a branch, only its commits: one just cut and not yet committed to shows
+ * the author and date of the commit it was cut from.
+ */
+export interface RemoteBranch {
+  readonly name: string;
+  readonly sha: string;
+  /**
+   * The head commit's author as the provider names people, comparable with {@link PullRequest.author}.
+   * Absent when the provider ties the commit to no account (an unknown email on GitHub; Azure DevOps
+   * never says), which leaves the name and email git recorded.
+   */
+  readonly author?: string | undefined;
+  readonly authorName?: string | undefined;
+  readonly authorEmail?: string | undefined;
+  /** When the head was committed, ISO 8601. The committer date: a rebase or an amend moves it. */
+  readonly committedAt?: string | undefined;
+}
+
+/** Remote branches in name order. `truncated`: see {@link PullRequestList}. */
+export interface RemoteBranchList {
+  readonly branches: readonly RemoteBranch[];
+  readonly truncated: boolean;
+}
+
 /** A normalized pull request, independent of the backing provider. */
 export interface PullRequest {
   readonly id: string;
@@ -207,6 +247,22 @@ export interface NativeBranch {
   readonly url?: string | undefined;
   /** True when this call created the ref; false when it already existed (idempotent no-op). */
   readonly created: boolean;
+}
+
+/** A branch and the commit it points at. */
+export interface NativeBranchHead {
+  /** Without a refs/heads/ prefix. */
+  readonly name: string;
+  readonly sha: string;
+}
+
+/** The part of a commit {@link RemoteBranch} reports, under the same names. */
+export interface NativeCommit {
+  readonly sha: string;
+  readonly author?: string | undefined;
+  readonly authorName?: string | undefined;
+  readonly authorEmail?: string | undefined;
+  readonly committedAt?: string | undefined;
 }
 
 export interface NativePullRequest {
@@ -466,6 +522,13 @@ export interface ScmTransport {
   listPullRequests(query: NativePullRequestQuery): Promise<NativePullRequestList>;
   /** Every file the PR changes against its target, `truncated` when the provider would not list them all. */
   listPullRequestFiles(pullRequestId: string): Promise<ChangedFiles>;
+  /**
+   * EVERY branch whose name starts with `prefix` (all of them for ''), in any order. The port sorts
+   * and cuts, so a transport that stops early would turn "I did not look" into "no such branch".
+   */
+  listBranchHeads(prefix: string): Promise<readonly NativeBranchHead[]>;
+  /** The commits with these shas, in any order; one the provider does not return is left out. */
+  readCommits(shas: readonly string[]): Promise<readonly NativeCommit[]>;
 }
 
 /** The normalized primitive surface the core exposes for the `scm` port. */
@@ -501,6 +564,18 @@ export interface ScmPort {
   listPrs(query?: PullRequestQuery): Promise<PullRequestList>;
   /** The files a PR changes: what an orchestrator compares to keep two items off the same file. */
   prFiles(pullRequestId: string): Promise<ChangedFiles>;
+  /** The remote's branches under a prefix, each with its head commit's author and date. */
+  listBranches(query?: BranchQuery): Promise<RemoteBranchList>;
+}
+
+const REFS_HEADS = 'refs/heads/';
+
+function requireLimit(limit: number, max: number): void {
+  if (Number.isInteger(limit) && limit >= 1 && limit <= max) return;
+  throw new BaronError(
+    `'limit' must be a whole number from 1 to ${max}, got ${limit}.`,
+    'INVALID_LIMIT',
+  );
 }
 
 /**
@@ -679,12 +754,7 @@ export class BaseScmAdapter implements ScmPort {
 
   async listPrs(query: PullRequestQuery = {}): Promise<PullRequestList> {
     const limit = query.limit ?? PR_LIST_DEFAULT_LIMIT;
-    if (!Number.isInteger(limit) || limit < 1 || limit > PR_LIST_MAX_LIMIT) {
-      throw new BaronError(
-        `'limit' must be a whole number from 1 to ${PR_LIST_MAX_LIMIT}, got ${limit}.`,
-        'INVALID_LIMIT',
-      );
-    }
+    requireLimit(limit, PR_LIST_MAX_LIMIT);
     const native = await this.transport.listPullRequests({
       state: query.state ?? 'open',
       targetBranch: query.targetBranch,
@@ -703,6 +773,51 @@ export class BaseScmAdapter implements ScmPort {
 
   prFiles(pullRequestId: string): Promise<ChangedFiles> {
     return this.transport.listPullRequestFiles(pullRequestId);
+  }
+
+  async listBranches(query: BranchQuery = {}): Promise<RemoteBranchList> {
+    const limit = query.limit ?? BRANCH_LIST_DEFAULT_LIMIT;
+    requireLimit(limit, BRANCH_LIST_MAX_LIMIT);
+    const given = query.prefix ?? '';
+    const prefix = given.startsWith(REFS_HEADS) ? given.slice(REFS_HEADS.length) : given;
+    // `git ls-remote` takes a pattern, this takes a prefix. No branch name can hold a '*', so a
+    // pattern would match nothing and read as "nobody works on this".
+    if (prefix.includes('*')) {
+      throw new BaronError(
+        `'prefix' is the start of a branch name, not a pattern: drop the '*' from '${given}'.`,
+        'INVALID_PREFIX',
+      );
+    }
+    const heads = (await this.transport.listBranchHeads(prefix))
+      // Providers differ in how they treat case; the contract is an exact prefix.
+      .filter((head) => head.name.startsWith(prefix))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const listed = heads.slice(0, limit);
+    const shas = [...new Set(listed.map((head) => head.sha))];
+    const commits = new Map(
+      (shas.length === 0 ? [] : await this.transport.readCommits(shas)).map((c) => [c.sha, c]),
+    );
+    const unknown = listed.filter((head) => !commits.has(head.sha));
+    if (unknown.length > 0) {
+      this.logger.warn(
+        `'${this.manifest.provider}' returned no head commit for ${unknown.map((h) => h.name).join(', ')}: ` +
+          'the author and date of these branches are unknown.',
+      );
+    }
+    return {
+      branches: listed.map(({ name, sha }) => {
+        const commit = commits.get(sha);
+        return {
+          name,
+          sha,
+          author: commit?.author,
+          authorName: commit?.authorName,
+          authorEmail: commit?.authorEmail,
+          committedAt: commit?.committedAt,
+        };
+      }),
+      truncated: heads.length > limit,
+    };
   }
 
   async addPullRequestThread(pullRequestId: string, body: string): Promise<PullRequestThread> {

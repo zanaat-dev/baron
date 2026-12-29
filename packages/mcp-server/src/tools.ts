@@ -1,4 +1,6 @@
 import {
+  BRANCH_LIST_DEFAULT_LIMIT,
+  BRANCH_LIST_MAX_LIMIT,
   BaronError,
   type CiPort,
   type DeployPort,
@@ -660,6 +662,33 @@ export const SCM_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
       additionalProperties: false,
       required: ['pullRequestId'],
       properties: { pullRequestId: { type: 'string', minLength: 1 } },
+    },
+  },
+  {
+    name: SCM_TOOL_NAMES.branches,
+    mutatesProvider: false,
+    description:
+      "List the remote's branches in name order, each with its head commit's sha, author and date: " +
+      'whether an item already has a branch, and who last committed to it. A branch nobody has ' +
+      'committed to yet shows the author and date of the commit it was cut from. `author` is the account, when the ' +
+      'provider knows it; `authorName` and `authorEmail` are what git recorded. `truncated: true` ' +
+      'means more match than are listed, so do not conclude that a branch does not exist.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        prefix: {
+          type: 'string',
+          description:
+            "Only branches whose name starts with this, e.g. 'feature/236-'. Not a pattern.",
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: BRANCH_LIST_MAX_LIMIT,
+          description: `At most this many (default ${BRANCH_LIST_DEFAULT_LIMIT}).`,
+        },
+      },
     },
   },
 ];
@@ -1398,6 +1427,15 @@ export function callScmTool(
       });
     case SCM_TOOL_NAMES.prFiles:
       return run(() => port.prFiles(requireString(args, 'pullRequestId')));
+    case SCM_TOOL_NAMES.branches:
+      return run(() => {
+        const prefix = optionalString(args, 'prefix');
+        const limit = optNumber(args, 'limit');
+        return port.listBranches({
+          ...(prefix !== undefined ? { prefix } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+      });
     case SCM_TOOL_NAMES.prThread:
       return run(() =>
         port.addPullRequestThread(

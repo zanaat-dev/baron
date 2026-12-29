@@ -14,6 +14,8 @@ import {
   type MergeStrategy,
   type Mergeability,
   type NativeBranch,
+  type NativeBranchHead,
+  type NativeCommit,
   type NativePullRequest,
   type NativePullRequestInput,
   type NativePullRequestList,
@@ -147,6 +149,7 @@ function toMergeability(status: PullRequestAsyncStatus | undefined): Mergeabilit
 }
 
 const PR_PAGE = 100;
+const COMMIT_PAGE = 100;
 /** Azure returns at most 2000 changes in one answer and names where the next one starts. */
 const CHANGES_PAGE = 2000;
 
@@ -361,6 +364,12 @@ export function createAzureDevOpsScmTransport(
   };
 
   const REFS_HEADS = 'refs/heads/';
+  const branchesUnreadable = () =>
+    new BaronError(
+      `Azure DevOps did not return the branches of repository '${repository}'. Check that it exists ` +
+        'and that the token may read code.',
+      'BRANCHES_UNREADABLE',
+    );
   let cachedDefaultBranch: Promise<string> | undefined;
 
   const prWebUrl = (id: string): string =>
@@ -537,6 +546,38 @@ export function createAzureDevOpsScmTransport(
         state: toPrState(pr.status),
         mergeSha: pr.lastMergeCommit?.commitId,
       };
+    },
+
+    async listBranchHeads(prefix: string): Promise<readonly NativeBranchHead[]> {
+      const git = await api();
+      // Asked without `$top`, Azure answers with every match. The client cannot send one anyway.
+      const refs = await git.getRefs(repository, project, `heads/${prefix}`);
+      // The client turns a 404 into null, which must not read as "no branches".
+      if (refs == null) throw branchesUnreadable();
+      return refs.map((ref) => {
+        if (ref.name === undefined || ref.objectId === undefined) throw branchesUnreadable();
+        return { name: ref.name.slice(REFS_HEADS.length), sha: ref.objectId };
+      });
+    },
+
+    async readCommits(shas: readonly string[]): Promise<readonly NativeCommit[]> {
+      const git = await api();
+      const commits: NativeCommit[] = [];
+      for (let from = 0; from < shas.length; from += COMMIT_PAGE) {
+        const ids = shas.slice(from, from + COMMIT_PAGE);
+        const page = await git.getCommitsBatch({ ids }, repository, project, 0, ids.length);
+        if (page == null) throw branchesUnreadable();
+        for (const { commitId, author, committer } of page) {
+          if (commitId === undefined) continue;
+          commits.push({
+            sha: commitId,
+            authorName: author?.name,
+            authorEmail: author?.email,
+            committedAt: committer?.date?.toISOString(),
+          });
+        }
+      }
+      return commits;
     },
 
     async listPullRequests(query: NativePullRequestQuery): Promise<NativePullRequestList> {

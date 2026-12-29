@@ -16,6 +16,8 @@ import {
   type MergeStrategy,
   type Mergeability,
   type NativeBranch,
+  type NativeBranchHead,
+  type NativeCommit,
   type NativePullRequest,
   type NativePullRequestInput,
   type NativePullRequestList,
@@ -36,6 +38,7 @@ import { GITHUB_PROVIDER } from './provider.js';
 import type { GithubTransportOptions } from './transport.js';
 
 const PAGE = 100;
+const REFS_HEADS = 'refs/heads/';
 /** GitHub lists at most this many files of a pull request, whatever the paging asks for. */
 const MAX_PR_FILES = 3000;
 
@@ -48,6 +51,25 @@ const FILE_CHANGE: Record<string, FileChange> = {
   removed: 'deleted',
   renamed: 'renamed',
 };
+
+interface GraphqlCommit {
+  readonly oid: string;
+  readonly committedDate: string;
+  readonly author: {
+    readonly name: string | null;
+    readonly email: string | null;
+    /** Null when the email belongs to no user, and for every bot: a bot is not a GraphQL `User`. */
+    readonly user: { readonly login: string } | null;
+  } | null;
+}
+
+/**
+ * The login in a bot's own noreply address (`123+name[bot]@users.noreply.github.com`), spelled as
+ * REST spells it for the bot's pull requests, so the two can be matched.
+ */
+function botLogin(email: string | null | undefined): string | undefined {
+  return /^(?:\d+\+)?([^+@]+\[bot\])@users\.noreply\.github\.com$/.exec(email ?? '')?.[1];
+}
 
 /** GitHub's `mergeable_state` values that decide the mergeability on their own. */
 const MERGEABLE_STATE = {
@@ -459,6 +481,46 @@ export function createGithubScmTransport(options: GithubTransportOptions): ScmTr
         state: prState(match),
         mergeSha,
       };
+    },
+
+    async listBranchHeads(prefix: string): Promise<readonly NativeBranchHead[]> {
+      const refs = await octokit.paginate(octokit.rest.git.listMatchingRefs, {
+        owner,
+        repo,
+        ref: `heads/${prefix}`,
+      });
+      return refs.map(({ ref, object }) => ({
+        name: ref.slice(REFS_HEADS.length),
+        sha: object.sha,
+      }));
+    },
+
+    async readCommits(shas: readonly string[]): Promise<readonly NativeCommit[]> {
+      // GraphQL, because REST reads one commit per call. An alias per commit, since `object` takes
+      // one id; the shas travel as variables.
+      const commits: NativeCommit[] = [];
+      for (let from = 0; from < shas.length; from += PAGE) {
+        const page = shas.slice(from, from + PAGE);
+        const variables = page.map((_, i) => `$c${i}: GitObjectID!`).join(', ');
+        const fields = page.map((_, i) => `c${i}: object(oid: $c${i}) { ...head }`).join(' ');
+        const { repository } = await octokit.graphql<{
+          repository: Record<string, GraphqlCommit | null>;
+        }>(
+          `query($owner: String!, $repo: String!, ${variables}) { repository(owner: $owner, name: $repo) { ${fields} } } fragment head on Commit { oid committedDate author { name email user { login } } }`,
+          { owner, repo, ...Object.fromEntries(page.map((sha, i) => [`c${i}`, sha])) },
+        );
+        for (const commit of Object.values(repository)) {
+          if (commit === null) continue;
+          commits.push({
+            sha: commit.oid,
+            author: commit.author?.user?.login ?? botLogin(commit.author?.email),
+            authorName: commit.author?.name ?? undefined,
+            authorEmail: commit.author?.email ?? undefined,
+            committedAt: new Date(commit.committedDate).toISOString(),
+          });
+        }
+      }
+      return commits;
     },
 
     async listPullRequests(query: NativePullRequestQuery): Promise<NativePullRequestList> {

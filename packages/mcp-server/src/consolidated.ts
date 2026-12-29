@@ -74,6 +74,7 @@ export const OP_ROUTES: Record<string, Readonly<Record<string, string>>> = {
     pr_for_branch: SCM_TOOL_NAMES.prForBranch,
     pr_list: SCM_TOOL_NAMES.prList,
     pr_files: SCM_TOOL_NAMES.prFiles,
+    branches: SCM_TOOL_NAMES.branches,
   },
   [TOOL_NAMES.scmWrite]: {
     branch_create: SCM_TOOL_NAMES.branchCreate,
@@ -251,12 +252,14 @@ export const CONSOLIDATED_SCM_DEFINITIONS: readonly ToolDefinition[] = [
       '`open` default / `merged` / `closed` / `all`) → the most recent matching PR or null. `open` is ' +
       'the idempotency probe before creating one; `merged` is the drift probe. `pr_list` (optional ' +
       'state, targetBranch, limit) → the pull requests, newest first; `pr_files` (pullRequestId) → the ' +
-      'files it changes. Both say `truncated` when there is more than they list.',
+      'files it changes; `branches` (optional prefix, limit) → the remote branches with who last ' +
+      'committed to each and when (a branch without commits of its own shows its base commit). These three say `truncated` when there is more than they list.',
     inputSchema: schemaOf(TOOL_NAMES.scmRead, {
       pullRequestId: ID,
       sourceBranch: { type: 'string' },
       state: { type: 'string' },
       targetBranch: { type: 'string' },
+      prefix: { type: 'string' },
       limit: { type: 'integer', minimum: 1 },
     }),
   },
