@@ -84,15 +84,28 @@ const POLICY_STATUS = {
 interface RawPolicyEvaluation {
   readonly evaluationId?: string;
   readonly status?: string;
+  /** Azure also reports an expired evaluation as `queued` with `context.isExpired` set. */
+  readonly context?: { readonly isExpired?: boolean };
   readonly configuration?: {
     readonly isEnabled?: boolean;
     readonly type?: { readonly displayName?: string };
   };
 }
 
+/**
+ * Expired comes in two shapes: the `expired` status, and `queued` with `context.isExpired` (seen on
+ * live projects). The second would otherwise read as still waiting to run, which never ends.
+ */
+function isExpired(record: RawPolicyEvaluation): boolean {
+  return (
+    record.status === POLICY_STATUS.EXPIRED ||
+    (record.status === POLICY_STATUS.QUEUED && record.context?.isExpired === true)
+  );
+}
+
 function describeStalledPolicy(record: RawPolicyEvaluation): string {
   const name = record.configuration?.type?.displayName ?? 'A branch policy';
-  return record.status === POLICY_STATUS.EXPIRED
+  return isExpired(record)
     ? `${name} expired: the target branch moved past what it evaluated, and Azure does not re-run it by itself. Re-queue it on the pull request.`
     : `${name} reports '${record.status ?? 'no status'}', which Baron does not recognise, so it is counted as not passing. Check it on the pull request.`;
 }
@@ -327,6 +340,11 @@ export function createAzureDevOpsScmTransport(
       const notPassing: string[] = [];
       for (const record of response.result.value ?? []) {
         if (record.configuration?.isEnabled !== true) continue;
+        if (isExpired(record)) {
+          failed += 1;
+          notPassing.push(describeStalledPolicy(record));
+          continue;
+        }
         switch (record.status) {
           case POLICY_STATUS.APPROVED:
             succeeded += 1;
@@ -727,9 +745,7 @@ export function createAzureDevOpsScmTransport(
       const refused: string[] = [];
       for (const record of listed.result.value ?? []) {
         if (record.configuration?.isEnabled !== true) continue;
-        if (record.status !== POLICY_STATUS.EXPIRED && record.status !== POLICY_STATUS.REJECTED) {
-          continue;
-        }
+        if (!isExpired(record) && record.status !== POLICY_STATUS.REJECTED) continue;
         if (record.evaluationId === undefined) continue;
         const url =
           `${orgUrl}/${encodeURIComponent(project)}/_apis/policy/evaluations/` +

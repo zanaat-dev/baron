@@ -136,6 +136,7 @@ describe('azure scm branch-policy evaluations', () => {
 
   const evaluation = (status: string, isEnabled = true, displayName = 'Build') => ({
     status,
+    context: undefined as { isExpired?: boolean } | undefined,
     configuration: { isEnabled, isBlocking: true, type: { displayName } },
   });
   const evaluations = (...value: ReturnType<typeof evaluation>[]) => ({
@@ -188,6 +189,23 @@ describe('azure scm branch-policy evaluations', () => {
     expect(status.checks.pending).toBe(0);
     expect(status.checks.remedy).toContain('Build expired');
     expect(status.checks.remedy).toContain('Re-queue');
+  });
+
+  it('counts a queued policy flagged context.isExpired as failed, not pending', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      evaluations({ ...evaluation('queued'), context: { isExpired: true } }),
+    );
+    const status = await transport().getPullRequestStatus('9');
+    expect(status.checks.rollup).toBe('failed');
+    expect(status.checks.pending).toBe(0);
+    expect(status.checks.remedy).toContain('Build expired');
+  });
+
+  it('keeps a queued policy that has not expired pending', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      evaluations({ ...evaluation('queued'), context: { isExpired: false } }),
+    );
+    expect((await transport().getPullRequestStatus('9')).checks.rollup).toBe('pending');
   });
 
   it('counts a status it does not recognise as not passing, and names it', async () => {
@@ -612,6 +630,7 @@ describe('azure scm re-queue stale checks', () => {
   const evaluation = (evaluationId: string, status: string, isEnabled = true, name = 'Build') => ({
     evaluationId,
     status,
+    context: undefined as { isExpired?: boolean } | undefined,
     configuration: { isEnabled, type: { displayName: name } },
   });
   const listed = (...value: ReturnType<typeof evaluation>[]) => ({
@@ -642,6 +661,17 @@ describe('azure scm re-queue stale checks', () => {
     await transport().requeueStaleChecks('9');
     await transport().requeueStaleChecks('9');
     expect(mocks.requeueEvaluation).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-queues a queued evaluation flagged context.isExpired, and not an unexpired one', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(
+        { ...evaluation('e1', 'queued'), context: { isExpired: true } },
+        { ...evaluation('e2', 'queued', true, 'Fresh'), context: { isExpired: false } },
+      ),
+    );
+    expect(await transport().requeueStaleChecks('9')).toEqual(['Build']);
+    expect(mocks.requeueEvaluation).toHaveBeenCalledTimes(1);
   });
 
   it('queues nothing when nothing is stale', async () => {
