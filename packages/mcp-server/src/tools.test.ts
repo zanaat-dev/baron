@@ -692,6 +692,23 @@ describe('callScmTool', () => {
     expect((await call(SCM_TOOL_NAMES.prUpdate, { ...id, title: 'New' })).title).toBe('New');
   });
 
+  it('pr_report_check puts a result on its commit and refuses a state that is not one', async () => {
+    const port = scmPort();
+    const pr = parse(
+      (await callScmTool(port, SCM_TOOL_NAMES.prCreate, { title: 'PR', sourceBranch: 'feature/r' }))
+        .content[0]?.text ?? '{}',
+    );
+    const args = { pullRequestId: pr.id, name: 'ci/tests', commit: 'a'.repeat(40) };
+    const good = await callScmTool(port, SCM_TOOL_NAMES.prReportCheck, {
+      ...args,
+      state: 'succeeded',
+    });
+    expect(parse(good.content[0]?.text ?? '{}')).toMatchObject({ reported: true, current: true });
+    const bad = await callScmTool(port, SCM_TOOL_NAMES.prReportCheck, { ...args, state: 'green' });
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0]?.text).toContain('succeeded');
+  });
+
   it('pr_requeue_checks names the stale checks it queued and finds none the second time', async () => {
     const port = scmPort();
     const pr = parse(

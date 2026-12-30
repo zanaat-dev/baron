@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   getRefs: vi.fn(),
   getCommitsBatch: vi.fn(),
   getPullRequestIterations: vi.fn(),
+  createPullRequestIterationStatus: vi.fn(),
   getPullRequestIterationChanges: vi.fn(),
   getPolicyEvaluations: vi.fn(),
   requeueEvaluation: vi.fn(),
@@ -32,6 +33,7 @@ vi.mock('azure-devops-node-api', () => ({
         getRefs: mocks.getRefs,
         getCommitsBatch: mocks.getCommitsBatch,
         getPullRequestIterations: mocks.getPullRequestIterations,
+        createPullRequestIterationStatus: mocks.createPullRequestIterationStatus,
         getPullRequestIterationChanges: mocks.getPullRequestIterationChanges,
       }),
       getPolicyApi: async () => ({
@@ -739,5 +741,62 @@ describe('azure scm re-queue stale checks', () => {
       message: expect.stringMatching(/First \(socket hang up\).*Queued: Build/),
     });
     expect(mocks.requeueEvaluation).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Azure DevOps reportCheck', () => {
+  const [first, second] = ['a'.repeat(40), 'b'.repeat(40)];
+  const push = (id: number, commitId: string) => ({ id, sourceRefCommit: { commitId } });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.createPullRequestIterationStatus.mockResolvedValue({});
+    mocks.getPullRequestIterations.mockResolvedValue([push(1, first), push(2, second)]);
+  });
+
+  const sent = () => mocks.createPullRequestIterationStatus.mock.calls[0] ?? [];
+
+  it('puts the status on the push that was checked, with the genre a policy matches', async () => {
+    const result = await transport().reportCheck('9', {
+      name: 'ci/tests',
+      state: 'succeeded',
+      commit: second,
+      description: '3661 tests',
+      url: 'https://ci.example.com/7',
+    });
+    expect(result).toEqual({ current: true });
+    expect(sent()[0]).toEqual({
+      state: 2,
+      context: { genre: 'ci', name: 'tests' },
+      description: '3661 tests',
+      targetUrl: 'https://ci.example.com/7',
+    });
+    expect(sent()[2]).toBe(9);
+    expect(sent()[3]).toBe(2);
+  });
+
+  it('leaves an old result on its own push and says it is not current', async () => {
+    const report = { name: 'tests', state: 'failed' as const, commit: first };
+    expect(await transport().reportCheck('9', report)).toEqual({ current: false });
+    expect(sent()[0]).toEqual({ state: 3, context: { name: 'tests' } });
+    expect(sent()[3]).toBe(1);
+  });
+
+  it('takes the newest push when the branch was forced back to an old commit', async () => {
+    mocks.getPullRequestIterations.mockResolvedValue([
+      push(1, first),
+      push(2, second),
+      push(3, first),
+    ]);
+    const report = { name: 'tests', state: 'pending' as const, commit: first };
+    expect(await transport().reportCheck('9', report)).toEqual({ current: true });
+    expect(sent()[3]).toBe(3);
+  });
+
+  it('refuses a commit the pull request never had, instead of marking the whole PR', async () => {
+    await expect(
+      transport().reportCheck('9', { name: 'tests', state: 'succeeded', commit: 'c'.repeat(40) }),
+    ).rejects.toMatchObject({ code: 'CHECK_COMMIT_UNKNOWN' });
+    expect(mocks.createPullRequestIterationStatus).not.toHaveBeenCalled();
   });
 });

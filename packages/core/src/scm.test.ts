@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CapabilityGapError } from './errors.js';
 import { RecordingLogger } from './logger.js';
-import { BaseScmAdapter, type ScmManifest, type ScmTransport } from './scm.js';
+import {
+  BaseScmAdapter,
+  CHECK_REPORT_INVALID,
+  type ScmManifest,
+  type ScmTransport,
+} from './scm.js';
 
 const transport: ScmTransport = {
   // echo fromBranch into sha so a test can assert which base the port resolved
@@ -61,6 +66,9 @@ const transport: ScmTransport = {
   async requeueStaleChecks() {
     return ['Build'];
   },
+  async reportCheck() {
+    return { current: true };
+  },
   async updatePullRequest(id: string, { title }) {
     return { id, title: title ?? 't', sourceBranch: 'a', targetBranch: 'main', draft: false };
   },
@@ -90,6 +98,7 @@ const noDraft: ScmManifest = {
     pullRequestAssignees: true,
     autoComplete: true,
     requeueChecks: true,
+    checkReports: true,
   },
 };
 const withDraft: ScmManifest = {
@@ -100,6 +109,7 @@ const withDraft: ScmManifest = {
     pullRequestAssignees: true,
     autoComplete: true,
     requeueChecks: true,
+    checkReports: true,
   },
 };
 
@@ -325,6 +335,52 @@ describe('BaseScmAdapter setAutoComplete', () => {
   });
 });
 
+describe('BaseScmAdapter reportCheck', () => {
+  const commit = 'a'.repeat(40);
+  const report = { name: 'ci/tests', state: 'succeeded' as const, commit };
+  const without: ScmManifest = {
+    ...withDraft,
+    scm: { ...withDraft.scm, checkReports: false },
+  };
+
+  it('says whether the reported commit is still the head', async () => {
+    const stale: ScmTransport = { ...transport, reportCheck: async () => ({ current: false }) };
+    expect(await new BaseScmAdapter(withDraft, stale).reportCheck('7', report)).toEqual({
+      pullRequestId: '7',
+      commit,
+      reported: true,
+      current: false,
+    });
+  });
+
+  it('refuses a report no provider could place, before any provider call', async () => {
+    const reportCheck = vi.fn();
+    const scm = new BaseScmAdapter(withDraft, { ...transport, reportCheck });
+    for (const bad of [
+      { ...report, commit: 'abc1234' },
+      { ...report, name: ' ' },
+    ]) {
+      await expect(scm.reportCheck('7', bad)).rejects.toMatchObject({ code: CHECK_REPORT_INVALID });
+    }
+    expect(reportCheck).not.toHaveBeenCalled();
+  });
+
+  it('negotiates a provider without it: an error by default, a warned "not reported" on degrade', async () => {
+    await expect(
+      new BaseScmAdapter(without, transport).reportCheck('7', report),
+    ).rejects.toBeInstanceOf(CapabilityGapError);
+    const logger = new RecordingLogger();
+    const soft = new BaseScmAdapter(
+      without,
+      transport,
+      { checkReports: { kind: 'degrade' } },
+      logger,
+    );
+    expect(await soft.reportCheck('7', report)).toMatchObject({ reported: false, current: false });
+    expect(logger.entries.some((e) => e.level === 'warn')).toBe(true);
+  });
+});
+
 describe('BaseScmAdapter requeueChecks', () => {
   const manifest = (requeueChecks: boolean): ScmManifest => ({
     ...withDraft,
@@ -394,6 +450,7 @@ const noThreads: ScmManifest = {
     pullRequestAssignees: true,
     autoComplete: true,
     requeueChecks: true,
+    checkReports: true,
   },
 };
 

@@ -84,6 +84,7 @@ export const OP_ROUTES: Record<string, Readonly<Record<string, string>>> = {
     pr_merge: SCM_TOOL_NAMES.prMerge,
     pr_auto_complete: SCM_TOOL_NAMES.prAutoComplete,
     pr_requeue_checks: SCM_TOOL_NAMES.prRequeueChecks,
+    pr_report_check: SCM_TOOL_NAMES.prReportCheck,
     pr_update: SCM_TOOL_NAMES.prUpdate,
   },
   [TOOL_NAMES.ciRead]: {
@@ -276,11 +277,15 @@ export const CONSOLIDATED_SCM_DEFINITIONS: readonly ToolDefinition[] = [
       'declines a merge surfaces as MERGE_FAILED rather than a false success. `pr_auto_complete` ' +
       '(pullRequestId, optional enabled/strategy/deleteSourceBranch) arms a PR to merge once its ' +
       'policies pass, `enabled: false` disarms it; `pr_requeue_checks` (pullRequestId) queues its ' +
-      'stale checks again (an expired Azure policy, a failed GitHub check suite) and names them, and runs a still-red one again on every call, so bound it; `pr_update` (pullRequestId, title and/or body, ' +
+      'stale checks again (an expired Azure policy, a failed GitHub check suite) and names them, and runs a still-red one again on every call, so bound it; `pr_report_check` (pullRequestId, name, state, commit, optional description/url) puts the result of a check you ran on the commit it ran for; `pr_update` (pullRequestId, title and/or body, ' +
       'which replaces the whole description).',
     inputSchema: schemaOf(TOOL_NAMES.scmWrite, {
       name: { type: 'string' },
       fromBranch: { type: 'string' },
+      state: { type: 'string' },
+      commit: { type: 'string' },
+      description: { type: 'string' },
+      url: { type: 'string' },
       title: { type: 'string' },
       body: { type: 'string' },
       sourceBranch: { type: 'string' },

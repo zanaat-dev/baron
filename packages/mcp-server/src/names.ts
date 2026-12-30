@@ -35,6 +35,7 @@ export const SCM_TOOL_NAMES = {
   prMerge: 'baron_scm_pr_merge',
   prAutoComplete: 'baron_scm_pr_auto_complete',
   prRequeueChecks: 'baron_scm_pr_requeue_checks',
+  prReportCheck: 'baron_scm_pr_report_check',
   prUpdate: 'baron_scm_pr_update',
 } as const;
 

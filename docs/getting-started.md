@@ -17,7 +17,7 @@ guide takes you from nothing to a working setup in one command, then either driv
     permission — it is not in the list, because it exists only for GitHub Apps — so without
     Actions + Commit statuses, `task-land` and `ship` report the checks rollup as `unknown` and
     will not tell you a red build is green. (A classic token's `repo` scope covers all of this
-    already.)
+    already.) To report your own checks (`pr_report_check`), make **Commit statuses** Read and write.
   - **Azure DevOps** — an org + project + repo and a Personal Access Token.
 
 You do **not** clone Baron or run a build — everything is published to npm and runs via `npx`.

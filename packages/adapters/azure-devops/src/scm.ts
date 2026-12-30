@@ -3,8 +3,11 @@ import {
   type AutoCompleteResult,
   BaronError,
   BaseScmAdapter,
+  CHECK_COMMIT_UNKNOWN,
   type ChangedFile,
   type ChangedFiles,
+  type CheckReport,
+  type CheckReportState,
   type CheckSummary,
   type FileChange,
   type GapPolicy,
@@ -36,6 +39,7 @@ import {
   type GitPullRequest,
   GitPullRequestMergeStrategy,
   GitRefUpdateStatus,
+  GitStatusState,
   PullRequestAsyncStatus,
   VersionControlChangeType,
 } from 'azure-devops-node-api/interfaces/GitInterfaces.js';
@@ -120,6 +124,21 @@ export const POLICY_EVALUATIONS_UNREADABLE = 'POLICY_EVALUATIONS_UNREADABLE';
 /** The provider did not queue a stale check again. */
 export const REQUEUE_REFUSED = 'REQUEUE_REFUSED';
 
+const STATUS_STATE: Readonly<Record<CheckReportState, GitStatusState>> = {
+  pending: GitStatusState.Pending,
+  succeeded: GitStatusState.Succeeded,
+  failed: GitStatusState.Failed,
+  error: GitStatusState.Error,
+};
+
+/** A status policy matches genre and name separately, so `ci/tests` has to arrive as the two. */
+function statusContext(name: string): { genre?: string; name: string } {
+  const slash = name.indexOf('/');
+  return slash > 0 && slash < name.length - 1
+    ? { genre: name.slice(0, slash), name: name.slice(slash + 1) }
+    : { name };
+}
+
 /** Azure's answer to re-queuing a policy that cannot be queued (a reviewer policy, say). */
 const POLICY_NOT_REQUEUEABLE_STATUS = 400;
 
@@ -139,6 +158,8 @@ export const azureDevOpsScmManifest: ScmManifest = {
     autoComplete: true,
     // Re-queue an evaluation: PATCH policy/evaluations/{id}. Azure never re-runs an expired one.
     requeueChecks: true,
+    // A pull request status on the iteration (the push) that was checked.
+    checkReports: true,
   },
 };
 
@@ -897,6 +918,43 @@ export function createAzureDevOpsScmTransport(
         );
       }
       return { pullRequestId, sha: latest.lastMergeCommit?.commitId };
+    },
+
+    async reportCheck(pullRequestId: string, report: CheckReport): Promise<{ current: boolean }> {
+      const git = await api();
+      const id = Number(pullRequestId);
+      const iterations = await git.getPullRequestIterations(repository, id, project);
+      // A status on the pull request itself would count for whatever is pushed next. A force push
+      // back to an old commit makes a second iteration of it, so the newest one is the match.
+      const latest = Math.max(0, ...iterations.map((iteration) => iteration.id ?? 0));
+      const checked = Math.max(
+        0,
+        ...iterations
+          .filter(
+            (it) => it.sourceRefCommit?.commitId?.toLowerCase() === report.commit.toLowerCase(),
+          )
+          .map((it) => it.id ?? 0),
+      );
+      if (checked === 0) {
+        throw new BaronError(
+          `Pull request ${pullRequestId} has no iteration for commit ${report.commit}, so the ` +
+            `result of '${report.name}' was not reported.`,
+          CHECK_COMMIT_UNKNOWN,
+        );
+      }
+      await git.createPullRequestIterationStatus(
+        {
+          state: STATUS_STATE[report.state],
+          context: statusContext(report.name),
+          ...(report.description !== undefined ? { description: report.description } : {}),
+          ...(report.url !== undefined ? { targetUrl: report.url } : {}),
+        },
+        repository,
+        id,
+        checked,
+        project,
+      );
+      return { current: checked === latest };
     },
 
     async getPullRequestStatus(pullRequestId: string): Promise<PullRequestStatus> {
