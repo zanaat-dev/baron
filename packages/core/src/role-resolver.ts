@@ -1,6 +1,6 @@
 import type { NativeTarget, ProviderRoleMap } from './config.js';
 import { RoleMappingError, RoleScopeUnknownError } from './errors.js';
-import type { WorkflowRole } from './roles.js';
+import { WORKFLOW_ROLES, type WorkflowRole } from './roles.js';
 
 /** A role's native target in one scope. `scope` is absent on providers that do not scope states. */
 export interface ScopedTarget {
@@ -122,12 +122,29 @@ export class RoleResolver {
    * the map; the transport must not) is what makes a plain `get` report the real role.
    */
   roleFromLabels(labels: readonly string[], scope?: string): WorkflowRole | undefined {
-    if (this.map.stateKey !== 'label') return undefined;
+    return this.rolesFromLabels(labels, scope)[0];
+  }
+
+  /** Every role a label on the item carries, in map order — an item can carry several. */
+  rolesFromLabels(labels: readonly string[], scope?: string): WorkflowRole[] {
+    if (this.map.stateKey !== 'label') return [];
+    const roles: WorkflowRole[] = [];
     for (const [role, target] of Object.entries(this.statesFor(scope))) {
       const label = target?.label;
-      if (label !== undefined && labels.includes(label)) return role as WorkflowRole;
+      if (label !== undefined && labels.includes(label)) roles.push(role as WorkflowRole);
     }
-    return undefined;
+    return roles;
+  }
+
+  /**
+   * Whether the provider's own state, read as `role`, is only a plain state: it names no label that
+   * could confirm it, and it is not the terminal role. A plain `open` is also what an item in
+   * progress looks like on a flat provider, so it says little; a plain `closed` is an end state no
+   * emulated label can contradict, so the terminal role never gives way.
+   */
+  isPlainStateRole(role: WorkflowRole, scope?: string): boolean {
+    if (role === WORKFLOW_ROLES[WORKFLOW_ROLES.length - 1]) return false;
+    return this.statesFor(scope)[role]?.label === undefined;
   }
 
   /**
