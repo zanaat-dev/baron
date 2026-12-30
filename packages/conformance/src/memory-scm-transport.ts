@@ -43,6 +43,8 @@ export interface MemoryScmTransportOptions {
   readonly linksIssues?: boolean | undefined;
   /** The files each PR changes, by its source branch; a branch not named here changes `README.md`. */
   readonly files?: Readonly<Record<string, readonly ChangedFile[]>> | undefined;
+  /** The checks every PR starts with stale, by name. Defaults to one; re-queuing clears them. */
+  readonly staleChecks?: readonly string[] | undefined;
 }
 
 const ALL_GREEN: CheckSummary = {
@@ -59,6 +61,7 @@ export function createMemoryScmTransport(opts: MemoryScmTransportOptions = {}): 
   const prs: NativePullRequest[] = [];
   const branches = new Map<string, NativeBranch>();
   const armed = new Set<string>();
+  const stale = new Map<string, readonly string[]>();
 
   return {
     async createBranch(name: string, fromBranch: string): Promise<NativeBranch> {
@@ -191,6 +194,15 @@ export function createMemoryScmTransport(opts: MemoryScmTransportOptions = {}): 
         enabled: armed.has(pullRequestId),
         deleteSourceBranch: options.deleteSourceBranch,
       };
+    },
+
+    async requeueStaleChecks(pullRequestId: string) {
+      const pr = prs.find((p) => p.id === pullRequestId);
+      if (pr === undefined) throw new Error(`memory scm: PR '${pullRequestId}' not found`);
+      const names = stale.get(pullRequestId) ?? opts.staleChecks ?? ['memory-build'];
+      // Queued again, they are no longer stale: a second call finds nothing to do.
+      stale.set(pullRequestId, []);
+      return names;
     },
 
     async updatePullRequest(pullRequestId: string, update: PullRequestUpdate) {

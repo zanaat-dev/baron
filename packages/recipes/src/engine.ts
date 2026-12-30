@@ -471,6 +471,8 @@ async function dispatchOp(ports: RecipePorts, op: RecipeOp, params: Params): Pro
       const enabled = optBoolish(params, 'enabled', op) ?? true;
       return scm(ports, op).setAutoComplete(id, { ...options, enabled });
     }
+    case RECIPE_OPS.scmPrRequeueChecks:
+      return scm(ports, op).requeueChecks(reqStr(params, 'pullRequestId', op));
     case RECIPE_OPS.scmPrUpdate:
       return scm(ports, op).updatePr(reqStr(params, 'pullRequestId', op), {
         title: optStr(params, 'title', op),

@@ -58,6 +58,9 @@ const transport: ScmTransport = {
   async setAutoComplete(pullRequestId: string, { enabled }) {
     return { pullRequestId, enabled, deleteSourceBranch: false };
   },
+  async requeueStaleChecks() {
+    return ['Build'];
+  },
   async updatePullRequest(id: string, { title }) {
     return { id, title: title ?? 't', sourceBranch: 'a', targetBranch: 'main', draft: false };
   },
@@ -86,6 +89,7 @@ const noDraft: ScmManifest = {
     pullRequestThreads: true,
     pullRequestAssignees: true,
     autoComplete: true,
+    requeueChecks: true,
   },
 };
 const withDraft: ScmManifest = {
@@ -95,6 +99,7 @@ const withDraft: ScmManifest = {
     pullRequestThreads: true,
     pullRequestAssignees: true,
     autoComplete: true,
+    requeueChecks: true,
   },
 };
 
@@ -320,6 +325,35 @@ describe('BaseScmAdapter setAutoComplete', () => {
   });
 });
 
+describe('BaseScmAdapter requeueChecks', () => {
+  const manifest = (requeueChecks: boolean): ScmManifest => ({
+    ...withDraft,
+    scm: { ...withDraft.scm, requeueChecks },
+  });
+
+  it('names what the provider queued again', async () => {
+    expect(await new BaseScmAdapter(manifest(true), transport).requeueChecks('7')).toEqual({
+      pullRequestId: '7',
+      requeued: ['Build'],
+    });
+  });
+
+  it('negotiates a provider without it: an error by default, a warned empty answer on degrade', async () => {
+    await expect(
+      new BaseScmAdapter(manifest(false), transport).requeueChecks('7'),
+    ).rejects.toBeInstanceOf(CapabilityGapError);
+    const logger = new RecordingLogger();
+    const soft = new BaseScmAdapter(
+      manifest(false),
+      transport,
+      { requeueChecks: { kind: 'degrade' } },
+      logger,
+    );
+    expect(await soft.requeueChecks('7')).toEqual({ pullRequestId: '7', requeued: [] });
+    expect(logger.entries.some((e) => e.level === 'warn')).toBe(true);
+  });
+});
+
 describe('BaseScmAdapter draft-PR gap', () => {
   it('opens a draft PR when the provider supports it', async () => {
     const adapter = new BaseScmAdapter(withDraft, transport);
@@ -359,6 +393,7 @@ const noThreads: ScmManifest = {
     pullRequestThreads: false,
     pullRequestAssignees: true,
     autoComplete: true,
+    requeueChecks: true,
   },
 };
 

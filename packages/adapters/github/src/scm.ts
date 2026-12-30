@@ -113,8 +113,23 @@ export const githubScmManifest: ScmManifest = {
     pullRequestAssignees: true,
     // "Auto-merge": enabling it is GraphQL-only (REST has no endpoint) and the repo must allow it.
     autoComplete: true,
+    // Re-requesting a check suite asks its app to run again; no new commit needed.
+    requeueChecks: true,
   },
 };
+
+/**
+ * Check-suite conclusions that are over and did not pass. `action_required` is left out: it waits
+ * for a person to approve, and asking again would only add a second prompt.
+ */
+const SUITE_STATUS_COMPLETED = 'completed';
+const STALE_SUITE_CONCLUSIONS: readonly (string | null)[] = [
+  'failure',
+  'timed_out',
+  'cancelled',
+  'stale',
+  'startup_failure',
+];
 
 /**
  * Live `scm` transport over the GitHub REST API (octokit). Branches are created via the git refs
@@ -730,6 +745,49 @@ export function createGithubScmTransport(options: GithubTransportOptions): ScmTr
         draft: data.draft ?? false,
         state: data.merged ? 'merged' : data.state === 'closed' ? 'closed' : 'open',
       };
+    },
+
+    async requeueStaleChecks(pullRequestId: string): Promise<readonly string[]> {
+      const { data: pr } = await octokit.rest.pulls.get({
+        owner,
+        repo,
+        pull_number: Number(pullRequestId),
+      });
+      const { data } = await octokit.rest.checks.listSuitesForRef({
+        owner,
+        repo,
+        ref: pr.head.sha,
+        per_page: PAGE,
+      });
+      // Past one page the rest would read as "nothing was stale".
+      if (data.total_count > data.check_suites.length) {
+        throw new BaronError(
+          `Pull request ${pullRequestId} has ${data.total_count} check suites, more than the ` +
+            `${data.check_suites.length} one read returns; refusing to re-queue a partial view.`,
+          'CHECK_SUITES_TRUNCATED',
+        );
+      }
+      const stale = data.check_suites.filter(
+        (suite) =>
+          suite.status === SUITE_STATUS_COMPLETED &&
+          STALE_SUITE_CONCLUSIONS.includes(suite.conclusion),
+      );
+      const queued: string[] = [];
+      for (const suite of stale) {
+        try {
+          await octokit.rest.checks.rerequestSuite({ owner, repo, check_suite_id: suite.id });
+        } catch (error) {
+          // Say what already went, so a retry does not start those again unknowingly.
+          if (queued.length === 0) throw error;
+          throw new BaronError(
+            `Re-queued ${queued.join(', ')} on pull request ${pullRequestId}, then GitHub refused ` +
+              `check suite ${suite.id}: ${error instanceof Error ? error.message : String(error)}`,
+            'REQUEUE_REFUSED',
+          );
+        }
+        queued.push(suite.app?.name ?? `check suite ${suite.id}`);
+      }
+      return [...new Set(queued)];
     },
 
     async getPullRequestStatus(pullRequestId: string): Promise<PullRequestStatus> {

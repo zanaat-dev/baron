@@ -82,19 +82,46 @@ const POLICY_STATUS = {
 } as const;
 
 interface RawPolicyEvaluation {
+  readonly evaluationId?: string;
   readonly status?: string;
+  /** Azure also reports an expired evaluation as `queued` with `context.isExpired` set. */
+  readonly context?: { readonly isExpired?: boolean };
   readonly configuration?: {
     readonly isEnabled?: boolean;
     readonly type?: { readonly displayName?: string };
   };
 }
 
+/**
+ * Expired comes in two shapes: the `expired` status, and `queued` with `context.isExpired` (seen on
+ * live projects). The second would otherwise read as still waiting to run, which never ends.
+ */
+function isExpired(record: RawPolicyEvaluation): boolean {
+  return (
+    record.status === POLICY_STATUS.EXPIRED ||
+    (record.status === POLICY_STATUS.QUEUED && record.context?.isExpired === true)
+  );
+}
+
 function describeStalledPolicy(record: RawPolicyEvaluation): string {
   const name = record.configuration?.type?.displayName ?? 'A branch policy';
-  return record.status === POLICY_STATUS.EXPIRED
+  return isExpired(record)
     ? `${name} expired: the target branch moved past what it evaluated, and Azure does not re-run it by itself. Re-queue it on the pull request.`
     : `${name} reports '${record.status ?? 'no status'}', which Baron does not recognise, so it is counted as not passing. Check it on the pull request.`;
 }
+
+/** The artifact id embeds the project GUID, not its name: a name returns an empty list, not an error. */
+function policyArtifactId(projectId: string, pullRequestId: string): string {
+  return `vstfs:///CodeReview/CodeReviewId/${projectId}/${pullRequestId}`;
+}
+
+/** The provider would not read the policy evaluations, so "nothing is stale" cannot be claimed. */
+export const POLICY_EVALUATIONS_UNREADABLE = 'POLICY_EVALUATIONS_UNREADABLE';
+/** The provider did not queue a stale check again. */
+export const REQUEUE_REFUSED = 'REQUEUE_REFUSED';
+
+/** Azure's answer to re-queuing a policy that cannot be queued (a reviewer policy, say). */
+const POLICY_NOT_REQUEUEABLE_STATUS = 400;
 
 export const COMPLETION_TIMEOUT_MS = 20_000;
 export const COMPLETION_POLL_MS = 1_000;
@@ -110,6 +137,8 @@ export const azureDevOpsScmManifest: ScmManifest = {
     pullRequestAssignees: false,
     // Auto-complete: merge once branch policies pass (autoCompleteSetBy + completionOptions).
     autoComplete: true,
+    // Re-queue an evaluation: PATCH policy/evaluations/{id}. Azure never re-runs an expired one.
+    requeueChecks: true,
   },
 };
 
@@ -252,6 +281,10 @@ export function createAzureDevOpsScmTransport(
     return policyApiPromise;
   };
 
+  const evaluationsUrl = (artifactId: string): string =>
+    `${orgUrl}/${encodeURIComponent(project)}/_apis/policy/evaluations` +
+    `?artifactId=${encodeURIComponent(artifactId)}&api-version=${POLICY_EVALUATIONS_API_VERSION}`;
+
   /**
    * The evaluations for one pull request, mapped onto Baron's normalized check summary.
    *
@@ -289,13 +322,11 @@ export function createAzureDevOpsScmTransport(
       // The artifact id embeds the project GUID, not its name — a name here returns an empty list
       // rather than an error, which would read as "no policies" and be exactly the false green this
       // whole path exists to avoid.
-      const artifactId = `vstfs:///CodeReview/CodeReviewId/${projectId}/${pullRequestId}`;
+      const artifactId = policyArtifactId(projectId, pullRequestId);
       // Read raw rather than through getPolicyEvaluations: the SDK's enum deserializer knows six
       // statuses and turns any other string into 0, which is `queued` — so an expired evaluation
       // came back as one still waiting to run, and nothing downstream could tell them apart.
-      const url =
-        `${orgUrl}/${encodeURIComponent(project)}/_apis/policy/evaluations` +
-        `?artifactId=${encodeURIComponent(artifactId)}&api-version=${POLICY_EVALUATIONS_API_VERSION}`;
+      const url = evaluationsUrl(artifactId);
       const response = await (await policyApi()).rest.get<{
         value?: readonly RawPolicyEvaluation[];
       }>(url);
@@ -309,6 +340,11 @@ export function createAzureDevOpsScmTransport(
       const notPassing: string[] = [];
       for (const record of response.result.value ?? []) {
         if (record.configuration?.isEnabled !== true) continue;
+        if (isExpired(record)) {
+          failed += 1;
+          notPassing.push(describeStalledPolicy(record));
+          continue;
+        }
         switch (record.status) {
           case POLICY_STATUS.APPROVED:
             succeeded += 1;
@@ -679,6 +715,83 @@ export function createAzureDevOpsScmTransport(
         ...(update.title !== undefined ? { title: update.title } : {}),
         ...(description !== undefined ? { description } : {}),
       });
+    },
+
+    async requeueStaleChecks(pullRequestId: string): Promise<readonly string[]> {
+      const git = await api();
+      const pr = await git.getPullRequestById(Number(pullRequestId), project);
+      const projectId = pr.repository?.project?.id;
+      if (projectId === undefined) {
+        throw new BaronError(
+          `Azure DevOps did not say which project pull request ${pullRequestId} belongs to, so its ` +
+            'policy evaluations cannot be read.',
+          POLICY_EVALUATIONS_UNREADABLE,
+        );
+      }
+      const rest = (await policyApi()).rest;
+      const listed = await rest.get<{ value?: readonly RawPolicyEvaluation[] }>(
+        evaluationsUrl(policyArtifactId(projectId, String(pr.pullRequestId ?? pullRequestId))),
+      );
+      // Unlike the status read, a caller that asked for a re-queue must not be told "nothing was
+      // stale" when Baron could not look.
+      if (listed.result === null) {
+        throw new BaronError(
+          `Azure DevOps did not return the policy evaluations of pull request ${pullRequestId} ` +
+            `(HTTP ${listed.statusCode}).`,
+          POLICY_EVALUATIONS_UNREADABLE,
+        );
+      }
+      const queued: string[] = [];
+      const refused: string[] = [];
+      for (const record of listed.result.value ?? []) {
+        if (record.configuration?.isEnabled !== true) continue;
+        if (!isExpired(record) && record.status !== POLICY_STATUS.REJECTED) continue;
+        if (record.evaluationId === undefined) continue;
+        const url =
+          `${orgUrl}/${encodeURIComponent(project)}/_apis/policy/evaluations/` +
+          `${encodeURIComponent(record.evaluationId)}?api-version=${POLICY_EVALUATIONS_API_VERSION}`;
+        const label = record.configuration?.type?.displayName ?? record.evaluationId;
+        // typed-rest-client throws for most non-2xx answers (400/403/5xx, a network failure) and
+        // returns a null result only for a 404, so both shapes have to count as a refusal.
+        let refusal: string | undefined;
+        let statusCode: number | undefined;
+        try {
+          const response = await rest.update<unknown>(url, {});
+          if (response.statusCode < 200 || response.statusCode >= 300) {
+            statusCode = response.statusCode;
+            refusal = `HTTP ${response.statusCode}`;
+          }
+        } catch (error) {
+          statusCode = (error as { statusCode?: number }).statusCode;
+          refusal =
+            statusCode !== undefined
+              ? `HTTP ${statusCode}`
+              : error instanceof Error
+                ? error.message
+                : String(error);
+        }
+        if (refusal === undefined) {
+          queued.push(label);
+        } else if (
+          record.status === POLICY_STATUS.REJECTED &&
+          statusCode === POLICY_NOT_REQUEUEABLE_STATUS
+        ) {
+          // Azure's own "this policy cannot be queued again" (required reviewers, say): a verdict,
+          // not a stale check. The status read still reports it as failed.
+        } else {
+          // Anything else (no permission, a 5xx, a dropped connection) says nothing about whether
+          // the check is stale, so it is reported, never read as "nothing to queue".
+          refused.push(`${label} (${refusal})`);
+        }
+      }
+      if (refused.length > 0) {
+        throw new BaronError(
+          `Azure DevOps did not re-queue every stale policy on pull request ${pullRequestId}: ` +
+            `${refused.join(', ')}. Queued: ${queued.length === 0 ? 'none' : queued.join(', ')}.`,
+          REQUEUE_REFUSED,
+        );
+      }
+      return queued;
     },
 
     async setAutoComplete(

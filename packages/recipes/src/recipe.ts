@@ -31,6 +31,7 @@ export const RECIPE_OPS = {
   scmPrReady: 'scm.pr.ready',
   scmPrMerge: 'scm.pr.merge',
   scmPrAutoComplete: 'scm.pr.autocomplete',
+  scmPrRequeueChecks: 'scm.pr.requeue-checks',
   scmPrUpdate: 'scm.pr.update',
   ciRunTrigger: 'ci.run.trigger',
   ciRunCancel: 'ci.run.cancel',

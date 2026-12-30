@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getPullRequestIterations: vi.fn(),
   getPullRequestIterationChanges: vi.fn(),
   getPolicyEvaluations: vi.fn(),
+  requeueEvaluation: vi.fn(),
   connect: vi.fn(),
 }));
 
@@ -33,7 +34,9 @@ vi.mock('azure-devops-node-api', () => ({
         getPullRequestIterations: mocks.getPullRequestIterations,
         getPullRequestIterationChanges: mocks.getPullRequestIterationChanges,
       }),
-      getPolicyApi: async () => ({ rest: { get: mocks.getPolicyEvaluations } }),
+      getPolicyApi: async () => ({
+        rest: { get: mocks.getPolicyEvaluations, update: mocks.requeueEvaluation },
+      }),
     };
   }),
   getPersonalAccessTokenHandler: vi.fn(() => ({})),
@@ -133,6 +136,7 @@ describe('azure scm branch-policy evaluations', () => {
 
   const evaluation = (status: string, isEnabled = true, displayName = 'Build') => ({
     status,
+    context: undefined as { isExpired?: boolean } | undefined,
     configuration: { isEnabled, isBlocking: true, type: { displayName } },
   });
   const evaluations = (...value: ReturnType<typeof evaluation>[]) => ({
@@ -185,6 +189,23 @@ describe('azure scm branch-policy evaluations', () => {
     expect(status.checks.pending).toBe(0);
     expect(status.checks.remedy).toContain('Build expired');
     expect(status.checks.remedy).toContain('Re-queue');
+  });
+
+  it('counts a queued policy flagged context.isExpired as failed, not pending', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      evaluations({ ...evaluation('queued'), context: { isExpired: true } }),
+    );
+    const status = await transport().getPullRequestStatus('9');
+    expect(status.checks.rollup).toBe('failed');
+    expect(status.checks.pending).toBe(0);
+    expect(status.checks.remedy).toContain('Build expired');
+  });
+
+  it('keeps a queued policy that has not expired pending', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      evaluations({ ...evaluation('queued'), context: { isExpired: false } }),
+    );
+    expect((await transport().getPullRequestStatus('9')).checks.rollup).toBe('pending');
   });
 
   it('counts a status it does not recognise as not passing, and names it', async () => {
@@ -592,5 +613,131 @@ describe('azure scm pull request text', () => {
     mocks.updatePullRequest.mockResolvedValue({ pullRequestId: 42, title: 'New', status: 1 });
     expect((await transport().updatePullRequest('42', { title: 'New' })).title).toBe('New');
     expect(mocks.updatePullRequest.mock.calls[0]?.[0]).toEqual({ title: 'New' });
+  });
+});
+
+describe('azure scm re-queue stale checks', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getPullRequestById.mockResolvedValue({
+      pullRequestId: 9,
+      status: 1,
+      repository: { project: { id: 'project-guid' } },
+    });
+    mocks.requeueEvaluation.mockResolvedValue({ statusCode: 200, result: {} });
+  });
+
+  const evaluation = (evaluationId: string, status: string, isEnabled = true, name = 'Build') => ({
+    evaluationId,
+    status,
+    context: undefined as { isExpired?: boolean } | undefined,
+    configuration: { isEnabled, type: { displayName: name } },
+  });
+  const listed = (...value: ReturnType<typeof evaluation>[]) => ({
+    statusCode: 200,
+    result: { value },
+  });
+
+  it('re-queues the expired and the rejected evaluations, and only those', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(
+        evaluation('e1', 'expired'),
+        evaluation('e2', 'rejected', true, 'Required reviewers'),
+        evaluation('e3', 'approved'),
+        evaluation('e4', 'running'),
+        evaluation('e5', 'expired', false),
+        evaluation('e6', 'broken'),
+      ),
+    );
+    expect(await transport().requeueStaleChecks('9')).toEqual(['Build', 'Required reviewers']);
+    const urls = mocks.requeueEvaluation.mock.calls.map((call) => call[0] as string);
+    expect(urls).toHaveLength(2);
+    expect(urls[0]).toContain('/_apis/policy/evaluations/e1?api-version=7.1-preview.1');
+    expect(urls[1]).toContain('/_apis/policy/evaluations/e2?');
+  });
+
+  it('queues a still-rejected policy again on every call, which is why callers must bound it', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(listed(evaluation('e1', 'rejected')));
+    await transport().requeueStaleChecks('9');
+    await transport().requeueStaleChecks('9');
+    expect(mocks.requeueEvaluation).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-queues a queued evaluation flagged context.isExpired, and not an unexpired one', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(
+        { ...evaluation('e1', 'queued'), context: { isExpired: true } },
+        { ...evaluation('e2', 'queued', true, 'Fresh'), context: { isExpired: false } },
+      ),
+    );
+    expect(await transport().requeueStaleChecks('9')).toEqual(['Build']);
+    expect(mocks.requeueEvaluation).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues nothing when nothing is stale', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(listed(evaluation('e1', 'approved')));
+    expect(await transport().requeueStaleChecks('9')).toEqual([]);
+    expect(mocks.requeueEvaluation).not.toHaveBeenCalled();
+  });
+
+  it('refuses to answer "nothing stale" when the evaluations could not be read', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue({ statusCode: 404, result: null });
+    await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
+      code: 'POLICY_EVALUATIONS_UNREADABLE',
+    });
+  });
+
+  it('leaves a rejected policy Azure will not queue again, and still queues the expired one', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(evaluation('e1', 'rejected', true, 'Required reviewers'), evaluation('e2', 'expired')),
+    );
+    mocks.requeueEvaluation
+      .mockRejectedValueOnce(Object.assign(new Error('Failed request: (400)'), { statusCode: 400 }))
+      .mockResolvedValueOnce({ statusCode: 200, result: {} });
+    expect(await transport().requeueStaleChecks('9')).toEqual(['Build']);
+  });
+
+  it('reports a rejected policy it could not queue for any reason but "cannot be queued"', async () => {
+    for (const failure of [
+      Object.assign(new Error('Failed request: (403)'), { statusCode: 403 }),
+      Object.assign(new Error('Failed request: (503)'), { statusCode: 503 }),
+      new Error('socket hang up'),
+    ]) {
+      mocks.getPolicyEvaluations.mockResolvedValue(listed(evaluation('e1', 'rejected')));
+      mocks.requeueEvaluation.mockRejectedValueOnce(failure);
+      await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
+        code: 'REQUEUE_REFUSED',
+        message: expect.stringContaining('Queued: none'),
+      });
+    }
+  });
+
+  it('says so when Azure refuses to re-queue an expired policy, naming what was queued', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(evaluation('e1', 'expired'), evaluation('e2', 'expired', true, 'Other')),
+    );
+    mocks.requeueEvaluation
+      .mockResolvedValueOnce({ statusCode: 200, result: {} })
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Failed request: (403)'), { statusCode: 403 }),
+      );
+    await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
+      code: 'REQUEUE_REFUSED',
+      message: expect.stringContaining('Queued: Build'),
+    });
+  });
+
+  it('keeps going past a refusal that throws, and reports a network failure by its message', async () => {
+    mocks.getPolicyEvaluations.mockResolvedValue(
+      listed(evaluation('e1', 'expired', true, 'First'), evaluation('e2', 'expired')),
+    );
+    mocks.requeueEvaluation
+      .mockRejectedValueOnce(new Error('socket hang up'))
+      .mockResolvedValueOnce({ statusCode: 200, result: {} });
+    await expect(transport().requeueStaleChecks('9')).rejects.toMatchObject({
+      code: 'REQUEUE_REFUSED',
+      message: expect.stringMatching(/First \(socket hang up\).*Queued: Build/),
+    });
+    expect(mocks.requeueEvaluation).toHaveBeenCalledTimes(2);
   });
 });

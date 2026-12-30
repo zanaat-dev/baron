@@ -50,6 +50,7 @@ import {
   NOTIFY_TOOL_NAMES,
   type NativeAccess,
   RECIPE_TOOL_NAMES,
+  SCM_TOOL_DEFINITIONS,
   SCM_TOOL_NAMES,
   TOOL_DEFINITIONS,
   activeToolDefinitions,
@@ -689,6 +690,26 @@ describe('callScmTool', () => {
       false,
     );
     expect((await call(SCM_TOOL_NAMES.prUpdate, { ...id, title: 'New' })).title).toBe('New');
+  });
+
+  it('pr_requeue_checks names the stale checks it queued and finds none the second time', async () => {
+    const port = scmPort();
+    const pr = parse(
+      (await callScmTool(port, SCM_TOOL_NAMES.prCreate, { title: 'PR', sourceBranch: 'feature/q' }))
+        .content[0]?.text ?? '{}',
+    );
+    const requeue = async () =>
+      parse(
+        (await callScmTool(port, SCM_TOOL_NAMES.prRequeueChecks, { pullRequestId: pr.id }))
+          .content[0]?.text ?? '{}',
+      );
+    expect(await requeue()).toEqual({ pullRequestId: pr.id, requeued: ['memory-build'] });
+    expect((await requeue()).requeued).toEqual([]);
+  });
+
+  it('warns in the pr_requeue_checks description that it must not run on every poll', () => {
+    const tool = SCM_TOOL_DEFINITIONS.find((t) => t.name === SCM_TOOL_NAMES.prRequeueChecks);
+    expect(tool?.description).toContain('EVERY call');
   });
 
   it('branches lists the remote branches under a prefix with their last author', async () => {

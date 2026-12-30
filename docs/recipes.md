@@ -228,6 +228,7 @@ to text.
 | `scm.pr.ready` | `pullRequestId` | the PR, taken out of draft |
 | `scm.pr.merge` | `pullRequestId`, `strategy?`, `deleteSourceBranch?` | `{ merged, sha }` — throws if the provider refuses |
 | `scm.pr.autocomplete` | `pullRequestId`, `enabled?` (default yes), `strategy?`, `deleteSourceBranch?` | `{ pullRequestId, enabled, deleteSourceBranch? }` — arms the PR to merge once its policies pass; throws if the provider refuses |
+| `scm.pr.requeue-checks` | `pullRequestId` | `{ pullRequestId, requeued }` — queues the PR's stale checks again (Azure: expired or rejected policy evaluations; GitHub: check suites that did not pass) and names them; `requeued` is empty when nothing was stale. A rejected or failed check is queued again on every call, so bound it (once per head commit, a retry budget) instead of running it on each poll. Needs a provider that can; otherwise the `requeueChecks` gap policy decides |
 | `scm.pr.update` | `pullRequestId`, `title?`, `body?` (replaces the whole description) | the PR |
 | `ci.run.trigger` | `pipelineId`, `ref?`, `variables?` | the triggered run |
 | `ci.run.cancel` | `runId` | the canceled run |
