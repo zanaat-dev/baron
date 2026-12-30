@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   rerequestSuite: vi.fn(),
   listWorkflowRuns: vi.fn(),
   combinedStatus: vi.fn(),
+  createCommitStatus: vi.fn(),
   // By default GitHub records no closing reference; a case that needs one says so.
   // Typed `unknown`: the same mock answers several queries (closing references, a merge commit).
   graphql: vi.fn(
@@ -58,7 +59,11 @@ vi.mock('octokit', () => ({
           rerequestSuite: mocks.rerequestSuite,
         },
         actions: { listWorkflowRunsForRepo: mocks.listWorkflowRuns },
-        repos: { get: vi.fn(), getCombinedStatusForRef: mocks.combinedStatus },
+        repos: {
+          get: vi.fn(),
+          getCombinedStatusForRef: mocks.combinedStatus,
+          createCommitStatus: mocks.createCommitStatus,
+        },
       },
     };
   }),
@@ -801,5 +806,52 @@ describe('github scm re-queue stale checks', () => {
     });
     expect(await transport().requeueStaleChecks('5')).toEqual([]);
     expect(mocks.rerequestSuite).not.toHaveBeenCalled();
+  });
+});
+
+describe('GitHub reportCheck', () => {
+  const commit = 'a'.repeat(40);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.createCommitStatus.mockResolvedValue({});
+    mocks.prGet.mockResolvedValue({ data: { number: 5, head: { sha: commit } } });
+  });
+
+  it('writes a commit status on the checked commit', async () => {
+    const result = await transport().reportCheck('5', {
+      name: 'ci/tests',
+      state: 'failed',
+      commit,
+      description: '2 tests failed',
+      url: 'https://ci.example.com/7',
+    });
+    expect(result).toEqual({ current: true });
+    expect(mocks.createCommitStatus.mock.calls[0]?.[0]).toMatchObject({
+      sha: commit,
+      state: 'failure',
+      context: 'ci/tests',
+      description: '2 tests failed',
+      target_url: 'https://ci.example.com/7',
+    });
+  });
+
+  it('says the result is for an old commit when the branch moved on', async () => {
+    mocks.prGet.mockResolvedValue({ data: { number: 5, head: { sha: 'b'.repeat(40) } } });
+    const report = { name: 'ci/tests', state: 'succeeded' as const, commit };
+    expect(await transport().reportCheck('5', report)).toEqual({ current: false });
+    expect(mocks.createCommitStatus.mock.calls[0]?.[0]).toMatchObject({ sha: commit });
+  });
+
+  it('cuts a description GitHub would refuse', async () => {
+    await transport().reportCheck('5', {
+      name: 'ci/tests',
+      state: 'pending',
+      commit,
+      description: 'x'.repeat(200),
+    });
+    const sent = mocks.createCommitStatus.mock.calls[0]?.[0].description as string;
+    expect(sent).toHaveLength(140);
+    expect(sent.endsWith('…')).toBe(true);
   });
 });

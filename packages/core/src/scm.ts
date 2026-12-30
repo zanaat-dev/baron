@@ -28,6 +28,11 @@ export interface ScmCapabilities {
    * the head commit that did not pass.
    */
   requeueChecks: boolean;
+  /**
+   * An outside service can put its own check on a pull request: an Azure pull request status, a
+   * GitHub commit status. A branch rule can then require it like any build.
+   */
+  checkReports: boolean;
 }
 
 export type ScmCapabilityName = keyof ScmCapabilities;
@@ -386,6 +391,56 @@ export interface RequeueResult {
   readonly requeued: readonly string[];
 }
 
+/**
+ * What a reported check says. `failed` is a verdict about the code; `error` means the check itself
+ * could not finish, so it says nothing about the code.
+ */
+export const CHECK_REPORT_STATES = ['pending', 'succeeded', 'failed', 'error'] as const;
+export type CheckReportState = (typeof CHECK_REPORT_STATES)[number];
+
+export function isCheckReportState(value: string): value is CheckReportState {
+  return (CHECK_REPORT_STATES as readonly string[]).includes(value);
+}
+
+/** One result an outside check puts on a pull request. */
+export interface CheckReport {
+  /**
+   * The check's name. Reporting the same name again on the same commit replaces its answer, and a
+   * branch rule requires the check by this name. On Azure the part before the first `/` is the
+   * status genre (`ci/tests` is genre `ci`, name `tests`).
+   */
+  readonly name: string;
+  readonly state: CheckReportState;
+  /**
+   * The full SHA that was checked. Required, so a result is never counted for a push that arrived
+   * while the check was running.
+   */
+  readonly commit: string;
+  /** One line for the reader. GitHub keeps 140 characters; a longer text is cut there. */
+  readonly description?: string | undefined;
+  /** Where the full log is. */
+  readonly url?: string | undefined;
+}
+
+export interface CheckReportResult {
+  readonly pullRequestId: string;
+  readonly commit: string;
+  /** False only when a `degrade` policy skipped a provider that cannot do it. */
+  readonly reported: boolean;
+  /**
+   * Whether that commit is still the head of the pull request. False means a newer push has no
+   * answer yet: the report stands on the old commit and does not count for the pull request.
+   */
+  readonly current: boolean;
+}
+
+/** A report that no provider could place: an empty name, a shortened SHA. */
+export const CHECK_REPORT_INVALID = 'CHECK_REPORT_INVALID';
+/** The reported commit is not one the pull request has had. */
+export const CHECK_COMMIT_UNKNOWN = 'CHECK_COMMIT_UNKNOWN';
+
+const FULL_COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
 /** New values for a pull request's own text. A field left out keeps its value. */
 export interface PullRequestUpdate {
   readonly title?: string | undefined;
@@ -529,6 +584,11 @@ export interface ScmTransport {
    * `requeueChecks`.
    */
   requeueStaleChecks(pullRequestId: string): Promise<readonly string[]>;
+  /**
+   * Put a check's result on the commit it was run for, and say whether that commit is still the
+   * PR's head. Never called on a provider whose manifest lacks `checkReports`.
+   */
+  reportCheck(pullRequestId: string, report: CheckReport): Promise<{ readonly current: boolean }>;
   /** Write the given fields; text the provider cannot hold must throw, never be cut. */
   updatePullRequest(pullRequestId: string, update: PullRequestUpdate): Promise<NativePullRequest>;
   /**
@@ -580,6 +640,8 @@ export interface ScmPort {
    * (once per head commit, a retry budget) rather than call it on each poll.
    */
   requeueChecks(pullRequestId: string): Promise<RequeueResult>;
+  /** Put an outside check's result on the commit it was run for. */
+  reportCheck(pullRequestId: string, report: CheckReport): Promise<CheckReportResult>;
   /** Change a PR's title and/or description. */
   updatePr(pullRequestId: string, update: PullRequestUpdate): Promise<PullRequest>;
   /**
@@ -751,6 +813,32 @@ export class BaseScmAdapter implements ScmPort {
       return { pullRequestId, requeued: [] };
     }
     return { pullRequestId, requeued: await this.transport.requeueStaleChecks(pullRequestId) };
+  }
+
+  async reportCheck(pullRequestId: string, report: CheckReport): Promise<CheckReportResult> {
+    const { commit } = report;
+    if (report.name.trim().length === 0) {
+      throw new BaronError('A reported check needs a name.', CHECK_REPORT_INVALID);
+    }
+    if (!FULL_COMMIT_SHA.test(commit)) {
+      throw new BaronError(
+        `'${commit}' is not a full commit SHA; a check is reported on the exact commit it ran for.`,
+        CHECK_REPORT_INVALID,
+      );
+    }
+    if (!this.manifest.scm.checkReports) {
+      resolveCapabilityGap(
+        false,
+        'checkReports',
+        this.manifest.provider,
+        this.gapPolicy,
+        this.logger,
+      );
+      // 'error' already threw; otherwise nothing was written, and the answer says so.
+      return { pullRequestId, commit, reported: false, current: false };
+    }
+    const { current } = await this.transport.reportCheck(pullRequestId, report);
+    return { pullRequestId, commit, reported: true, current };
   }
 
   async updatePr(pullRequestId: string, update: PullRequestUpdate): Promise<PullRequest> {

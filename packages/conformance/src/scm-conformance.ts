@@ -318,6 +318,21 @@ export function runScmConformance(target: ScmConformanceTarget): void {
       expect((await adapter.requeueChecks(pr.id)).requeued).toEqual([]);
     });
 
+    it('reportCheck answers for the commit it was given, or negotiates the gap', async () => {
+      const report = { name: 'ci/tests', state: 'succeeded' as const, commit: 'a'.repeat(40) };
+      const soft = target.build({ checkReports: { kind: 'degrade' } });
+      const pr = await soft.adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/r' });
+      const result = await soft.adapter.reportCheck(pr.id, report);
+      expect(result).toMatchObject({ pullRequestId: pr.id, commit: report.commit });
+      expect(result.reported).toBe(soft.adapter.manifest.scm.checkReports);
+      if (!result.reported) {
+        expect(soft.logger.entries.some((e) => e.level === 'warn')).toBe(true);
+        await expect(target.build().adapter.reportCheck(pr.id, report)).rejects.toMatchObject({
+          capability: 'checkReports',
+        });
+      }
+    });
+
     it('requeueChecks is negotiated, never silently skipped, where the provider cannot', async () => {
       const soft = target.build({ requeueChecks: { kind: 'degrade' } });
       const pr = await soft.adapter.createPullRequest({ title: 'PR', sourceBranch: 'feature/q' });

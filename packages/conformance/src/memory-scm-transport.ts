@@ -205,6 +205,13 @@ export function createMemoryScmTransport(opts: MemoryScmTransportOptions = {}): 
       return names;
     },
 
+    async reportCheck(pullRequestId: string) {
+      if (!prs.some((p) => p.id === pullRequestId)) {
+        throw new Error(`memory scm: PR '${pullRequestId}' not found`);
+      }
+      return { current: true };
+    },
+
     async updatePullRequest(pullRequestId: string, update: PullRequestUpdate) {
       const pr = prs.find((p) => p.id === pullRequestId);
       if (pr === undefined) throw new Error(`memory scm: PR '${pullRequestId}' not found`);

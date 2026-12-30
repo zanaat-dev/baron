@@ -1,5 +1,6 @@
 import {
   BaronError,
+  CHECK_REPORT_STATES,
   type CiPort,
   type DeployPort,
   ISSUE_LINK_TYPES,
@@ -18,6 +19,7 @@ import {
   WORK_ITEM_TYPE_ROLES,
   type WorkItemTypeRole,
   type WorkflowRole,
+  isCheckReportState,
   isIssueLinkType,
   isIssueOrder,
   isMergeStrategy,
@@ -473,6 +475,22 @@ async function dispatchOp(ports: RecipePorts, op: RecipeOp, params: Params): Pro
     }
     case RECIPE_OPS.scmPrRequeueChecks:
       return scm(ports, op).requeueChecks(reqStr(params, 'pullRequestId', op));
+    case RECIPE_OPS.scmPrReportCheck: {
+      const state = reqStr(params, 'state', op);
+      if (!isCheckReportState(state)) {
+        throw new BaronError(
+          `Step '${op}' 'state'='${state}' must be one of ${CHECK_REPORT_STATES.join(', ')}.`,
+          ARGS,
+        );
+      }
+      return scm(ports, op).reportCheck(reqStr(params, 'pullRequestId', op), {
+        name: reqStr(params, 'name', op),
+        state,
+        commit: reqStr(params, 'commit', op),
+        description: optStr(params, 'description', op),
+        url: optStr(params, 'url', op),
+      });
+    }
     case RECIPE_OPS.scmPrUpdate:
       return scm(ports, op).updatePr(reqStr(params, 'pullRequestId', op), {
         title: optStr(params, 'title', op),

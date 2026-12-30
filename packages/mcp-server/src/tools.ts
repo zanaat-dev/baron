@@ -2,6 +2,7 @@ import {
   BRANCH_LIST_DEFAULT_LIMIT,
   BRANCH_LIST_MAX_LIMIT,
   BaronError,
+  CHECK_REPORT_STATES,
   type CiPort,
   type DeployPort,
   ISSUE_LINK_TYPES,
@@ -33,6 +34,7 @@ import {
   WORK_ITEM_TYPE_ROLES,
   type WorkItemTypeRole,
   type WorkflowRole,
+  isCheckReportState,
   isIssueLinkType,
   isIssueOrder,
   isMergeStrategy,
@@ -562,6 +564,34 @@ export const SCM_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
           type: 'boolean',
           description: 'Azure only; on GitHub the repository decides and the answer says which.',
         },
+      },
+    },
+  },
+  {
+    name: SCM_TOOL_NAMES.prReportCheck,
+    mutatesProvider: true,
+    description:
+      'Put the result of a check you ran on a pull request: an Azure pull request status, a GitHub ' +
+      'commit status. It belongs to `commit`, the full SHA you checked, so it never counts for a ' +
+      'later push; `current: false` in the answer means the pull request has moved on. The same ' +
+      '`name` on the same commit replaces the earlier answer, and a branch rule can require it. Use ' +
+      '`failed` for a verdict about the code and `error` when the check itself could not finish. ' +
+      'Report only what really ran.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pullRequestId', 'name', 'state', 'commit'],
+      properties: {
+        pullRequestId: { type: 'string', minLength: 1 },
+        name: {
+          type: 'string',
+          minLength: 1,
+          description: "The check's name, e.g. 'ci/tests' (on Azure: genre 'ci', name 'tests').",
+        },
+        state: { type: 'string', enum: [...CHECK_REPORT_STATES] },
+        commit: { type: 'string', minLength: 40, description: 'The full SHA that was checked.' },
+        description: { type: 'string', description: 'One line for the reader.' },
+        url: { type: 'string', description: 'Where the full log is.' },
       },
     },
   },
@@ -1401,6 +1431,23 @@ export function callScmTool(
       );
     case SCM_TOOL_NAMES.prRequeueChecks:
       return run(() => port.requeueChecks(requireString(args, 'pullRequestId')));
+    case SCM_TOOL_NAMES.prReportCheck:
+      return run(async () => {
+        const state = requireString(args, 'state');
+        if (!isCheckReportState(state)) {
+          throw new BaronError(
+            `Invalid state '${state}'. Expected one of: ${CHECK_REPORT_STATES.join(', ')}.`,
+            INVALID_ARGS,
+          );
+        }
+        return port.reportCheck(requireString(args, 'pullRequestId'), {
+          name: requireString(args, 'name'),
+          state,
+          commit: requireString(args, 'commit'),
+          description: optionalString(args, 'description'),
+          url: optionalString(args, 'url'),
+        });
+      });
     case SCM_TOOL_NAMES.prUpdate:
       return run(() =>
         port.updatePr(requireString(args, 'pullRequestId'), {

@@ -5,6 +5,8 @@ import {
   BaseScmAdapter,
   type ChangedFile,
   type ChangedFiles,
+  type CheckReport,
+  type CheckReportState,
   type CheckRollup,
   type CheckSummary,
   CredentialPermissionError,
@@ -103,6 +105,23 @@ function toMergeability(mergeable: boolean | null, mergeableState: string): Merg
   return mergeable ? 'mergeable' : 'conflicts';
 }
 
+const STATUS_STATE = {
+  pending: 'pending',
+  succeeded: 'success',
+  failed: 'failure',
+  error: 'error',
+} as const satisfies Record<CheckReportState, string>;
+
+/** GitHub refuses a longer description, and a result is worth more than its last words. */
+const STATUS_DESCRIPTION_MAX = 140;
+
+function cutDescription(text: string): string {
+  const chars = [...text];
+  return chars.length <= STATUS_DESCRIPTION_MAX
+    ? text
+    : `${chars.slice(0, STATUS_DESCRIPTION_MAX - 1).join('')}…`;
+}
+
 /** GitHub supports draft PRs and PR discussion (PR-level issue comments). */
 export const githubScmManifest: ScmManifest = {
   provider: GITHUB_PROVIDER,
@@ -115,6 +134,8 @@ export const githubScmManifest: ScmManifest = {
     autoComplete: true,
     // Re-requesting a check suite asks its app to run again; no new commit needed.
     requeueChecks: true,
+    // A commit status, not a check run: only a GitHub App may write check runs.
+    checkReports: true,
   },
 };
 
@@ -788,6 +809,26 @@ export function createGithubScmTransport(options: GithubTransportOptions): ScmTr
         queued.push(suite.app?.name ?? `check suite ${suite.id}`);
       }
       return [...new Set(queued)];
+    },
+
+    async reportCheck(pullRequestId: string, report: CheckReport): Promise<{ current: boolean }> {
+      const { description, url } = report;
+      await octokit.rest.repos.createCommitStatus({
+        owner,
+        repo,
+        sha: report.commit,
+        state: STATUS_STATE[report.state],
+        context: report.name,
+        ...(description !== undefined ? { description: cutDescription(description) } : {}),
+        ...(url !== undefined ? { target_url: url } : {}),
+      });
+      // Read after the write: a push that lands in between must not be called answered.
+      const { data: pr } = await octokit.rest.pulls.get({
+        owner,
+        repo,
+        pull_number: Number(pullRequestId),
+      });
+      return { current: pr.head.sha.toLowerCase() === report.commit.toLowerCase() };
     },
 
     async getPullRequestStatus(pullRequestId: string): Promise<PullRequestStatus> {

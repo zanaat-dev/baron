@@ -374,6 +374,9 @@ steps:
   - do: scm.pr.requeue-checks
     as: requeued
     with: { pullRequestId: "\${pr.id}" }
+  - do: scm.pr.report-check
+    as: reported
+    with: { pullRequestId: "\${pr.id}", name: "ci/tests", state: "succeeded", commit: "${'a'.repeat(40)}" }
   - do: scm.pr.merge
     as: merged
     with: { pullRequestId: "\${pr.id}", strategy: "squash", deleteSourceBranch: "yes" }
@@ -394,6 +397,7 @@ steps:
     expect(context.armed).toMatchObject({ enabled: true });
     expect(context.disarmed).toMatchObject({ enabled: false });
     expect(context.requeued).toMatchObject({ requeued: ['memory-build'] });
+    expect(context.reported).toMatchObject({ reported: true, current: true });
     // The PR is gone from the OPEN set — it really merged, it was not just reported as merged.
     expect(await ports.scm?.prForBranch('feature/land')).toBeUndefined();
   });
