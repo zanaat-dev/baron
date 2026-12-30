@@ -5,6 +5,7 @@ import {
   type IssuesProviderConfig,
   type LabelSpec,
   type NativeTarget,
+  ROLE_LABEL_KEY,
 } from './config.js';
 import {
   BOARD_COLUMN_GAP,
@@ -553,9 +554,12 @@ export class BaseIssuesAdapter implements IssuesPort {
   async reconcile(id: string): Promise<Issue> {
     const native = await this.transport.getIssue(id);
     const fromState = this.resolver.roleFromNativeState(native.discriminator, native.scope);
-    // The provider's state carries no role, so the labels are the only signal there is; removing
-    // them would destroy information rather than correct it.
-    if (fromState === undefined) return this.toIssue(native);
+    // The provider's state carries no role (or only a plain one, which an item in progress shares),
+    // so the labels are the only signal there is; removing them would destroy information rather
+    // than correct it.
+    if (fromState === undefined || this.resolver.isPlainStateRole(fromState, native.scope)) {
+      return this.toIssue(native);
+    }
 
     const keep = this.resolver.toNative(fromState, native.scope).label;
     const stale = this.resolver
@@ -766,6 +770,13 @@ export class BaseIssuesAdapter implements IssuesPort {
       }
       roleTargets = scoped.map((entry) => entry.target);
     }
+    // A role target on a label-keyed provider matches by the provider's own state or label, which
+    // can disagree with how `get` reads the item (open + `in-progress` is in progress, not backlog).
+    // Filtering on the read role keeps the two in agreement.
+    const postFilterRole =
+      filter.role !== undefined && this.resolver.discriminatorKey === ROLE_LABEL_KEY
+        ? filter.role
+        : undefined;
     const query = {
       ...(roleTargets !== undefined ? { targets: roleTargets } : {}),
       ...(nativeType !== undefined ? { nativeType } : {}),
@@ -776,14 +787,20 @@ export class BaseIssuesAdapter implements IssuesPort {
       // When the type filter is emulated, `limit` cannot be a transport hint: the transport would
       // return that many items of every type and the filter would then cut it below what was asked
       // for. It becomes a budget applied after filtering instead.
-      ...(filter.limit !== undefined && postFilterTypeRole === undefined
+      ...(filter.limit !== undefined &&
+      postFilterTypeRole === undefined &&
+      postFilterRole === undefined
         ? { limit: filter.limit }
         : {}),
     };
     const natives = await this.transport.queryIssues(query);
     const issues = natives.map((native) => this.toIssue(native));
-    if (postFilterTypeRole === undefined) return issues;
-    const matching = issues.filter((issue) => issue.typeRole === postFilterTypeRole);
+    if (postFilterTypeRole === undefined && postFilterRole === undefined) return issues;
+    const matching = issues.filter(
+      (issue) =>
+        (postFilterTypeRole === undefined || issue.typeRole === postFilterTypeRole) &&
+        (postFilterRole === undefined || issue.role === postFilterRole),
+    );
     return filter.limit === undefined ? matching : matching.slice(0, filter.limit);
   }
 
@@ -834,12 +851,19 @@ export class BaseIssuesAdapter implements IssuesPort {
     const fromState =
       this.resolver.roleFromNativeState(native.discriminator, native.scope) ??
       this.resolver.toRole(native.discriminator, native.scope);
-    if (fromState !== undefined) return fromState;
-    const fromLabel = this.resolver.roleFromLabels(native.labels, native.scope);
-    if (fromLabel === undefined) return undefined;
-    return this.resolver.toNative(fromLabel, native.scope).state === undefined
-      ? fromLabel
-      : undefined;
+    // A state that names a label as well, or the terminal role, is first-hand and wins. A role
+    // that is only a plain state (GitHub `backlog: { state: 'open' }`) is also what an item in
+    // progress looks like, so it gives way to a role label the item carries.
+    if (fromState !== undefined && !this.resolver.isPlainStateRole(fromState, native.scope)) {
+      return fromState;
+    }
+    // A label whose role pins a native state the item is NOT in is a leftover (a reopened `done`
+    // item), so it is skipped; the next label, or the plain state's role, is the honest reading.
+    const fromLabel = this.resolver.rolesFromLabels(native.labels, native.scope).find((role) => {
+      const pinned = this.resolver.toNative(role, native.scope).state;
+      return pinned === undefined || pinned === native.discriminator;
+    });
+    return fromLabel ?? fromState;
   }
 
   /** True when several type roles share one native type, making the reverse lookup ambiguous. */

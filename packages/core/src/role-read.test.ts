@@ -166,3 +166,117 @@ describe('reconcile: emulated labels must not outlive the state that contradicts
     expect(issue.role).toBe('in_progress');
   });
 });
+
+// The same GitHub-shaped map, but backlog is a plain `open` — which is also what an item in progress
+// looks like on a flat provider.
+const backlogOpenCfg: IssuesProviderConfig = {
+  ...cfg,
+  roleMap: {
+    stateKey: 'label',
+    states: {
+      backlog: { state: 'open' },
+      in_progress: { label: 'in-progress' },
+      in_review: { label: 'in-review' },
+      done: { state: 'closed', label: 'done' },
+    },
+  },
+};
+
+function backlogAdapter(items: readonly NativeIssue[], cfgOverride = backlogOpenCfg) {
+  const transport = adapterFor('open', []).adapter as unknown as { transport: IssuesTransport };
+  const base = transport.transport;
+  const recording: IssuesTransport = {
+    ...base,
+    async getIssue(id: string) {
+      const found = items.find((item) => item.id === id);
+      if (found === undefined) throw new Error(`no item ${id}`);
+      return found;
+    },
+    async queryIssues(query) {
+      // Like a provider matching by its own state: `open` matches everything open.
+      const wantsOpen = query.targets?.some((target) => target.state === 'open') ?? false;
+      return items.filter((item) => !wantsOpen || item.discriminator === 'open');
+    },
+  };
+  return new BaseIssuesAdapter(manifest, cfgOverride, recording);
+}
+
+function item(id: string, discriminator: string, labels: readonly string[]): NativeIssue {
+  return { id, key: `#${id}`, title: id, nativeType: 'issue', discriminator, labels };
+}
+
+describe('role read when backlog maps to the plain open state', () => {
+  it('reads in_progress for an open item with the in-progress label', async () => {
+    const adapter = backlogAdapter([item('1', 'open', ['in-progress'])]);
+    expect((await adapter.get('1')).role).toBe('in_progress');
+  });
+
+  it('reads backlog for an open item with no role label', async () => {
+    const adapter = backlogAdapter([item('1', 'open', ['type:task'])]);
+    expect((await adapter.get('1')).role).toBe('backlog');
+  });
+
+  it('still reads done for a closed item with a leftover in-progress label', async () => {
+    const adapter = backlogAdapter([item('1', 'closed', ['in-progress'])]);
+    expect((await adapter.get('1')).role).toBe('done');
+  });
+
+  it('reads backlog, not done, for a reopened item with a leftover done label', async () => {
+    const adapter = backlogAdapter([item('1', 'open', ['done'])]);
+    expect((await adapter.get('1')).role).toBe('backlog');
+  });
+
+  it('skips a stale done label and still reads the live role label beside it', async () => {
+    const adapter = backlogAdapter([item('1', 'open', ['done', 'in-review'])]);
+    expect((await adapter.get('1')).role).toBe('in_review');
+  });
+
+  it('query by role agrees with get: backlog leaves out the item in progress', async () => {
+    const adapter = backlogAdapter([
+      item('1', 'open', ['in-progress']),
+      item('2', 'open', []),
+      item('3', 'open', ['done']),
+    ]);
+    const backlog = await adapter.query({ role: 'backlog' });
+    expect(backlog.map((issue) => issue.id)).toEqual(['2', '3']);
+    for (const issue of backlog) expect((await adapter.get(issue.id)).role).toBe('backlog');
+  });
+
+  it('applies the limit after the role filter', async () => {
+    const adapter = backlogAdapter([item('1', 'open', ['in-progress']), item('2', 'open', [])]);
+    const backlog = await adapter.query({ role: 'backlog', limit: 1 });
+    expect(backlog.map((issue) => issue.id)).toEqual(['2']);
+  });
+
+  it('does not reconcile away the label of an open item in progress', async () => {
+    const adapter = backlogAdapter([item('1', 'open', ['in-progress'])]);
+    const issue = await adapter.reconcile('1');
+    expect(issue.role).toBe('in_progress');
+    expect(issue.labels).toContain('in-progress');
+  });
+
+  it('reads as before when the map has no backlog', async () => {
+    const adapter = backlogAdapter(
+      [item('1', 'open', ['in-progress']), item('2', 'open', [])],
+      cfg,
+    );
+    expect((await adapter.get('1')).role).toBe('in_progress');
+    expect((await adapter.get('2')).role).toBeUndefined();
+  });
+
+  it('reads a state-keyed provider by its state alone', async () => {
+    const stateKeyed: IssuesProviderConfig = {
+      ...cfg,
+      roleMap: {
+        stateKey: 'state',
+        states: { backlog: { state: 'New' }, in_progress: { state: 'Active' } },
+      },
+    };
+    const adapter = backlogAdapter(
+      [item('1', 'New', ['in-progress']), item('2', 'Active', [])],
+      stateKeyed,
+    );
+    expect((await adapter.get('1')).role).toBe('backlog');
+    expect((await adapter.get('2')).role).toBe('in_progress');
+  });
+});
